@@ -18,3 +18,7 @@ modules/arch-poc/debug/out/
 *.py[cod]
 docs/ai/tasks/*/.control.lock
 /nul*
+archive/v1/docs/ai/tasks/*/.control.lock
+.harness-backup/
+__pycache__/
+*.pyc

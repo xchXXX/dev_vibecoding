@@ -1,6 +1,6 @@
 # harness
 
-让 AI 助手（Codex、Claude Code）按你的习惯干活的一套规则和工具：一页守则、几条细则、几本操作手册、一个自动拦截器，再加一组模拟考检验它们是否真的被遵守。
+让 AI 助手（Codex、Claude Code、DeepSeek Harness）按你的习惯干活的一套规则和工具：一页守则、几条细则、几本操作手册、一个自动拦截器，再加一组模拟考检验它们是否真的被遵守。
 
 ## 里面有什么
 
@@ -15,6 +15,7 @@
 | `skills/` | 操作手册：`bugfix`、`review`、`gto`、`project-ops` |
 | `platforms/codex/` | Codex 附录（WSL 等）和 WSL 环境检查工具 `wsl-env/` |
 | `platforms/claude/` | Claude Code 附录、拦截器、审查/验收助手定义 |
+| `platforms/dsh/` | DeepSeek Harness 附录 |
 | `install.py` | 安装与检查 |
 | `evals/run.py` | 模拟考 |
 | `tests/` | 单元测试 |
@@ -28,12 +29,13 @@
 python3 install.py check                                  # 检查篇幅和引用
 python3 install.py install --platform claude --dry-run    # 预演安装到 ~/.claude
 python3 install.py install --platform codex --dry-run     # 预演安装到 ~/.codex
+python3 install.py install --platform dsh --dry-run       # 预演安装到 ~/.dsh（DeepSeek Harness）
 python3 -m unittest discover -s tests                     # 单元测试
 python3 -m unittest discover -s skills/project-ops/tests  # project-ops 自带的测试
 python3 evals/run.py                                      # 模拟考（需要已登录的 claude 命令）
 ```
 
-**在哪一侧安装**：在助手实际运行的那一侧执行。Windows 上的 Claude Code / Codex，就用 Windows 上正常安装的 Python（不要用虚拟环境或应用商店版，拦截器会记住这个 Python 的路径）在 PowerShell 里运行（目标默认是 `C:\Users\<你>\.claude` 或 `.codex`）；装在 WSL 里的，就在 WSL 里运行。不要在 WSL 里用 `--target /mnt/c/...` 给 Windows 上的助手安装：写进入口文件的路径会是 Windows 工具读不了的 `/mnt/c/...`。
+**在哪一侧安装**：在助手实际运行的那一侧执行。Windows 上的 Claude Code / Codex / DeepSeek Harness，就用 Windows 上正常安装的 Python（不要用虚拟环境或应用商店版，拦截器会记住这个 Python 的路径）在 PowerShell 里运行（目标默认是 `C:\Users\<你>\.claude`、`.codex` 或 `.dsh`）；装在 WSL 里的，就在 WSL 里运行。不要在 WSL 里用 `--target /mnt/c/...` 给 Windows 上的助手安装：写进入口文件的路径会是 Windows 工具读不了的 `/mnt/c/...`。
 
 安装做了什么：
 
@@ -42,6 +44,8 @@ python3 evals/run.py                                      # 模拟考（需要�
 - 入口文件（`CLAUDE.md` / `AGENTS.md`）里只替换 harness 标记块，你自己写的内容保留；旧版 harness 整体管理的入口文件整体替换。
 - 旧版的 skill（`global-task-orchestrator`、`gto-standalone`、`fix-closure-gate`、`command-failure-memory`、`pre-dev-benchmark`，以及第二版早期的 `long-task`）移到备份目录，不再加载。要找回就从备份目录拷回去。
 - 不碰旧版的 `.ai-harness/` 运行目录；切换稳定后可以自己删掉。
+- 三个平台装的东西：都有入口文件、`harness/` 文件夹（守则提到的细则、模板、登记工具）和四个 skill；Claude 另装拦截器和审查、验收子代理；Codex 另装 WSL 环境检查工具；DeepSeek Harness（dsh）的入口文件也叫 `AGENTS.md`，没有拦截器。
+- `harness/` 文件夹每次安装整个换新（旧的先进备份），所以改了细则重新安装就同步过去。
 
 ## 能管住什么、管不住什么
 
@@ -51,7 +55,7 @@ python3 evals/run.py                                      # 模拟考（需要�
 - 管不住的：助手的思考用什么语言。规矩写了要用中文，但系统不交出思考原文，只能靠你试用时观察。
 - Claude Code 上：改文件前的施工中检查、说“完成”前的收工检查、危险命令拦截，都由拦截器自动执行。被拦下时会弹窗，你点“允许”就是同意这次破例。
 - 管不住的：助手用 shell 命令直接改文件，拦截器看不到；子代理改的文件，收工检查看不到。这些仍靠守则约束，并用模拟考抽查。
-- Codex 上没有拦截器，只有阶段登记工具会拒绝顺序不对的登记，其余都靠守则。
+- Codex 和 DeepSeek Harness 上没有拦截器，只有阶段登记工具会拒绝顺序不对的登记，其余都靠守则。
 
 ## 改规则的约定
 

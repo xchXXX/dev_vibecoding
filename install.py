@@ -3,9 +3,9 @@
 
   python3 install.py check
       检查规则篇幅、格式和引用，失败时退出码非 0。
-  python3 install.py install --platform claude|codex [--target 目录] [--dry-run] [--force]
-      安装到平台目录（默认 ~/.claude 或 ~/.codex）。在助手实际运行的那一侧执行：
-      Windows 上的 Codex/Claude 就在 Windows 的 Python 里运行，WSL 里的就在 WSL 里运行。
+  python3 install.py install --platform claude|codex|dsh [--target 目录] [--dry-run] [--force]
+      安装到平台目录（默认 ~/.claude、~/.codex 或 ~/.dsh）。在助手实际运行的那一侧执行：
+      Windows 上的 Codex/Claude/DeepSeek Harness 就在 Windows 的 Python 里运行，WSL 里的就在 WSL 里运行。
       - 动到的已有文件先备份到 <目标>/.harness-backup/<时间>/。
       - CLAUDE.md / AGENTS.md 里只替换 harness 标记块，块外内容保留；
         旧版 harness 整体管理的文件（开头有 ai-harness:managed-global-agents）整体替换。
@@ -36,6 +36,7 @@ LEGACY_MARK = "ai-harness:managed-global-agents"
 PLATFORM = {
     "claude": {"entry": "CLAUDE.md", "default": Path.home() / ".claude", "extra": ("hooks", "拦截器")},
     "codex": {"entry": "AGENTS.md", "default": Path.home() / ".codex", "extra": ("wsl-env", "WSL 环境检查工具")},
+    "dsh": {"entry": "AGENTS.md", "default": Path.home() / ".dsh", "extra": None},  # DeepSeek Harness
 }
 
 # 篇幅预算：超出就说明在膨胀，先删再加。守则和任务分级每次都会加载，所以合在一起算。
@@ -265,8 +266,8 @@ def install(platform, target, dry_run, force=False):
         return 1
     # 1. 守则与细则副本，以及平台专属工具
     ins.replace_tree(CORE, hdir, marker=False)
-    extra, label = spec["extra"]
-    if (ROOT / "platforms" / platform / extra).is_dir():
+    extra, label = spec["extra"] or ("", "")
+    if extra and (ROOT / "platforms" / platform / extra).is_dir():
         ins.actions.append(f"复制{label} → {hdir / extra}")
         if not dry_run:
             shutil.copytree(ROOT / "platforms" / platform / extra, hdir / extra,

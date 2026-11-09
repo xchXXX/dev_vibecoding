@@ -1702,6 +1702,29 @@ class InstallTest(unittest.TestCase):
                         or not (ROOT / "platforms" / "codex" / "wsl-env").exists())
         self.assertFalse((self.t / "agents").exists())
 
+    def test_install_dsh(self):
+        (self.t / "AGENTS.md").write_text("<!-- ai-harness:managed-global-agents:v1 -->\n旧规则\n", encoding="utf-8")
+        for name in ("global-task-orchestrator", "command-failure-memory", "frontend-design"):
+            (self.t / "skills" / name).mkdir(parents=True)
+        self.assertEqual(quiet(install.main, ["install", "--platform", "dsh", "--target", str(self.t)])[0], 0)
+        entry = (self.t / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("旧规则", entry)
+        self.assertIn("DeepSeek Harness 平台附录", entry)
+        self.assertNotIn("Codex 平台附录", entry)
+        self.assertIn((self.t / "harness").as_posix(), entry)
+        self.assertNotIn("<HARNESS_ROOT>", entry)
+        self.assertEqual(sorted(p.name for p in (self.t / "skills").iterdir()),
+                         sorted([*install.SKILLS, "frontend-design"]))  # 旧技能移走，用户自己的保留
+        self.assertTrue(list(self.t.glob(".harness-backup/*/skills/command-failure-memory")))
+        self.assertTrue(list(self.t.glob(".harness-backup/*/AGENTS.md")))
+        self.assertTrue((self.t / "harness" / "tools" / "task.py").is_file())
+        self.assertFalse((self.t / "agents").exists() or (self.t / "settings.json").exists())
+        self.assertFalse((self.t / "harness" / "hooks").exists() or (self.t / "harness" / "wsl-env").exists())
+        self.assertEqual(install.PLATFORM["dsh"]["default"].name, ".dsh")
+        r = subprocess.run([sys.executable, str(self.t / "harness/tools/task.py"),
+                            "new", str(self.t), "20261109-x", "试", "--level", "tiny"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_dry_run_writes_nothing(self):
         self.assertEqual(self.install("codex", dry_run=True)[0], 0)
         self.assertEqual(list(self.t.iterdir()), [])

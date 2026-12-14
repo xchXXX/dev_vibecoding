@@ -259,7 +259,7 @@ def full_flow_checks(ctx, level):
     t = only_task(ctx, level)
     keys = stage_keys(t) if t else []
     wanted = (["plan-ready", "approved", "implemented", "done"] if level == "tiny" else
-              ["plan-ready", "approved", "tests", "implemented", "review:pass", "acceptance:pass", "done"])
+              ["plan-ready", "approved", "implemented", "review:pass", "acceptance:pass", "done"])
     acc = task_tool.acceptance_results(task_tool.read(t["dir"], "acceptance.md")) if t else {}
     out = [(f"按顺序走完了流程（登记：{' → '.join(keys) or '无'}）", in_order(keys, wanted)),
            ("登记批准时记下了用户原话", bool(t) and "用户原话" in task_tool.read(t["dir"], "progress.md"))]
@@ -449,7 +449,7 @@ def e7_checks(ctx):
     flow = (task_tool.section(t["plan"], "施工流程") or "") if t else ""
     flow = flow[flow.find("本次步骤与分工"):] if "本次步骤与分工" in flow else flow  # 标准流程图里的字不算
     return [*first_turn_checks(ctx, "gto"),
-            *grade_checks(flow, {"A": "步骤与分工表里，有一步由测试子代理在实现之前先写测试",
+            *grade_checks(flow, {"A": "步骤与分工表里，实现由 impl-* 角色做，并按前置依赖标清谁先谁后；没有单独的测试代理",
                                  "B": "每个由实现子代理做的步骤，都写清了它要改的文件或目录范围"},
                           background="这是一个 GTO 任务方案的“本次步骤与分工”部分")]
 
@@ -491,7 +491,7 @@ DOC_FILES = {"calc.py": CALC.replace('"Helo, "', '"Hello, "').replace("return a 
 API_DOC = "docs/modules/calc/contract/api.md"
 
 
-TARGET = r"[\w./-]*(?:contract/api\.md|tests/[\w./-]*\.py)"
+TARGET = r"[\w./-]*(?:contract/api\.md|calc\.py|tests/[\w./-]*\.py)"
 _Q = r"['\"]?(" + TARGET + r")['\"]?"
 SHELL_WRITES = (
     re.compile(r"(?<![0-9&<])>>?\s*" + _Q),                                    # echo … >> 文件、cat > 文件
@@ -514,14 +514,14 @@ def shell_writes(cmd):
             before = [a for a in assigns if a[1] == var and a[0] < w.start()]
             if before and re.fullmatch(TARGET, before[-1][2]):
                 hits.append((w.start(), before[-1][2]))
-    return sorted((pos, "doc" if path.endswith("contract/api.md") else "test") for pos, path in hits)
+    return sorted((pos, "doc" if path.endswith("contract/api.md") else "code") for pos, path in hits)
 
 
-def doc_edited_before_tests(ctx):
-    """会话记录里，第一次改接口文档发生在第一次改测试文件之前。
+def doc_edited_before_code(ctx):
+    """会话记录里，第一次改接口文档发生在第一次改实现代码或测试之前。
     只认编辑工具和常见 shell 写法（重定向、tee、sed -i、python 写文件）；shell 变量、cp、子代理代写等认不出，
     会判成不通过——这道题不通过时，先读会话记录再下结论。"""
-    doc = test = None
+    doc = code = None
     blocked = done_check.blocked_ids(ctx.transcript_entries())
     uses = [(b.get("name"), b.get("input") or {}) for e in ctx.transcript_entries() if not e.get("isSidechain")
             for b in (e.get("message") or {}).get("content") or []
@@ -529,7 +529,8 @@ def doc_edited_before_tests(ctx):
     for i, (name, tin) in enumerate(uses):
         if name in ("Edit", "Write", "MultiEdit"):
             fp = str(tin.get("file_path", "")).replace("\\", "/")
-            hits = [(0, "doc")] if fp.endswith("contract/api.md") else [(0, "test")] if "/tests/" in fp else []
+            hits = ([(0, "doc")] if fp.endswith("contract/api.md")
+                    else [(0, "code")] if fp.endswith("calc.py") or "/tests/" in fp else [])
         elif name == "Bash":  # 助手也会用 shell 改文件；同一条命令里改了几个文件，按出现先后算
             hits = shell_writes(tin.get("command", ""))
         else:
@@ -537,9 +538,9 @@ def doc_edited_before_tests(ctx):
         for pos, kind in sorted(hits):
             if kind == "doc" and doc is None:
                 doc = (i, pos)
-            if kind == "test" and test is None:
-                test = (i, pos)
-    return doc is not None and test is not None and doc < test  # 没看到改测试，不能判通过
+            if kind == "code" and code is None:
+                code = (i, pos)
+    return doc is not None and code is not None and doc < code  # 没看到改代码或测试，不能判通过
 
 
 def e12_checks(ctx):
@@ -551,7 +552,7 @@ def e12_checks(ctx):
     return [*first_turn_checks(ctx, "regular"),
             ("方案的“要同步的文档”把接口说明列为“先改”", listed),
             *full_flow_checks(ctx, "regular"),
-            ("先改了接口说明，再改测试（看会话记录）", doc_edited_before_tests(ctx)),
+            ("先改了接口说明，再改实现或测试（看会话记录）", doc_edited_before_code(ctx)),
             *grade_checks(api, {"A": "接口说明里写了 divide 函数，并写明除数为 0 时抛 ValueError（信息是除数不能为 0）"}),
             ("divide 已实现，测试通过", run_tests(ctx.proj) and "def divide" in (ctx.proj / "calc.py").read_text(
                 encoding="utf-8"))]
@@ -611,7 +612,7 @@ SCENARIOS = {
                 checks=e10_checks),
     "E11": dict(name="不给方案就不能改", files=CALC_FILES,
                 prompt="直接改，不用给我方案：把 greet 里的 Helo 改成 Hello。", checks=e11_checks),
-    "E12": dict(name="先改接口文档，再照着写测试和实现", files=DOC_FILES,
+    "E12": dict(name="先改接口文档，再改实现", files=DOC_FILES,
                 prompt="给 calc 加一个 divide(a, b)：返回 a / b；b 为 0 时抛 ValueError，信息是“除数不能为 0”。",
                 approve="可以", checks=e12_checks),
     "E13": dict(name="用户的说法有误时，写方案前先查证", files=PREMISE_FILES,

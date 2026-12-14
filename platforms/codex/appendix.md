@@ -6,6 +6,8 @@
 
 Codex 没有拦截器（hook），守则里的“强推前必须确认”“只改范围内文件”“方案批准前不改文件”等在这里只是提醒，不是强制。改文件前先运行 `task.py status <任务目录>` 确认已经登记到可以改动的阶段；做强推这类操作前自己对照守则检查一遍。
 
+有新版步骤 ID 表时，派发前运行 `task.py steps ready <任务目录>`，开始/交付分别登记 `steps start` / `steps complete`；工具更新步骤状态并追加事件。旧任务无步骤 ID 表时仍可 `status/check`，不能调用步骤派发命令。测试先 `task.py test-run claim`，只有 `should_run:true` 才执行并 `finish`；active 等原 owner，若 `input_changed:true` 则完成后重新 claim，reused 引用已有记录，工具自动保存输入指纹，不抄重复台账。命令格式见《任务分级与施工流程》“每个任务都这样走”和“测试与门禁”。
+
 ## 写命令
 
 Windows 与 WSL 的分工和路径规则见 `rules/windows-wsl.md`。此外：
@@ -37,6 +39,20 @@ python3 <HARNESS_ROOT 的 WSL 路径>/wsl-env/bin/project-env-doctor.py \
 
 用当前宿主实际提供的官方能力。工具没加载就报告，不靠强行开启、临时桥接或换平台掩盖。
 
+## OpenSpec
+
+- 项目首次接入：在项目根跑 `openspec init --tools codex`。先跑 `openspec list --json` 看 root；root 为 null 时先问用户是否初始化，不要擅自创建。
+- 7 个 `openspec-*` 技能由 harness 安装到 `~/.codex/skills/`，不用另装；完整流程见 harness 的 `rules/openspec.md`。
+- 接入 OpenSpec 不改变黑盒入口规则：harness 自测用新 DSH 会话，其他项目从各自 Agent 的正常入口验收。
+
+## AI 行为黑盒
+
+- acceptor 从目标 Agent 的正常产品入口手动逐轮互动；测试 harness 本身用安装并核对后的新 DSH 会话，其他项目不通过 DSH 代测。
+- 记录普通提示、可观察的工具/上下文/状态、结果和限制，不要求私有思维链；本平台的 reviewer 只看代码，子代理记录不能代替真实入口互动。
+
 ## 子代理
 
-审查者和验收者用 Codex 的子代理功能创建，不带父对话上下文（例如 `fork_turns="none"`），其余按 `review` 手册。没有子代理能力时，在汇报里写明“本次审查由同一助手完成，独立性不足”。
+- 审查者和验收者用 Codex 的子代理功能创建，不带父对话上下文（例如 `fork_turns="none"`），其余按 `review` 手册。
+- 有返工或复查时优先续聊原代理，不每轮新建；原代理不可用（被停掉、线程不足、续聊失败）时按交接包换人：方案摘要、已通过结论、上一轮问题清单、`git diff` 范围，并在 `progress.md` 写明换人原因。
+- 代理名称用方案角色表的编号（“职责-对象”的小写连字符，例如 `impl-backend`、`reviewer`），换人用 `-2` 后缀。
+- 没有子代理能力时，在汇报里写明“本次审查由同一助手完成，独立性不足”。

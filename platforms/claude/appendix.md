@@ -24,13 +24,30 @@
 - 被叫回来后：用项目原来的测试命令补跑；确实不能跑或不需要跑（例如用户明确说不用），就在汇报里说明原因。
 - 它只看得到主对话里用 Edit/Write 改的文件：子代理改的、用 shell 命令改的文件看不到。这些情况仍按守则自己验证。
 
+## AI 行为黑盒
+
+- acceptor 通过目标 Agent 的正常产品入口手动逐轮互动；只有测试 harness 本身才用安装并核对后的新 DSH 会话，其他项目使用自己的入口。
+- 记录提示、可观察的上下文/工具/状态、最终结果和限制，不要求私有思维链。Claude 的 reviewer 只审代码；acceptor 的互动记录才是黑盒证据。
+
 ## 审查和验收子代理
 
-- `reviewer`：只给了看文件和搜索的工具。常规任务和 GTO 任务的审查用它。
-- `acceptor`：可以运行命令和测试，约定不改文件。常规任务和 GTO 任务的验收用它。
+- `reviewer`：只给了看文件和搜索的工具。常规任务和 GTO 任务的审查用它；它只做审查，不兼做验收。
+- `acceptor`：可以运行命令和测试，约定不改文件。常规任务和 GTO 任务的验收用它；审查者和验收者是不同角色，有复查或复验时各自复用一个。
+
+审查和验收的用法：
+
+- `reviewer` 只读，写不了测试、也跑不了 `git diff`/`git status`：由 Lead 把命令输出原文和改动清单转给它。必须修的失败测试全文由 Lead 原样落盘到 `tests/review/` 或指定路径；`acceptor` 运行前先 claim，只有 `should_run:true` 才执行并 finish，active 等原 owner；若 `input_changed:true`，运行完成后按当前输入重新 claim，reused 引用结果。步骤和运行事件由 `task.py` 自动记入 `progress.md`，不另抄台账。实现者可运行红测试，但不得改发现者的测试。
+- 同一审查者、验收者分别用 `SendMessage` 续聊，不每轮新建；发不成功时按 `review` 手册的交接包换人并写原因。
+- 只有项目明文要求或影响范围无法由定向测试界定时，才由主协调者指定一人跑一次全量；验收核对命令、代码版本、结果并抽查，不重跑全量。
 
 派发方式见 `review` 手册。
 
+## OpenSpec
+
+- 项目首次接入：在项目根跑 `openspec init --tools claude`。先跑 `openspec list --json` 看 root；root 为 null 时先问用户是否初始化，不要擅自创建。
+- 7 个 `openspec-*` 技能由 harness 安装到 `~/.claude/skills/`，不用另装；完整流程见 harness 的 `rules/openspec.md`。
+- 接入 OpenSpec 不改变黑盒入口规则：harness 自测用新 DSH 会话，其他项目从各自 Agent 的正常入口验收。
+
 ## skill
 
-`bugfix`、`review`、`gto`、`project-ops` 会按描述自动加载；用户说“用 GTO”时用 `gto` 手册。
+`bugfix`、`review`、`gto`、`project-ops`、`openspec-*` 会按描述自动加载；用户说“用 GTO”时用 `gto` 手册。

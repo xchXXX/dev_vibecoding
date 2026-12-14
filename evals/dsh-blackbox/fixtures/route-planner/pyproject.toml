@@ -1,0 +1,5 @@
+[project]
+name = "replenishment-planner"
+version = "1.0.0"
+description = "Generate a replenishment plan from stock and supplier quotes."
+requires-python = ">=3.10"

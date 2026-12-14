@@ -3,9 +3,9 @@
 
   python3 install.py check
       检查规则篇幅、格式和引用，失败时退出码非 0。
-  python3 install.py install --platform claude|codex|dsh [--target 目录] [--dry-run] [--force]
-      安装到平台目录（默认 ~/.claude、~/.codex 或 ~/.dsh）。在助手实际运行的那一侧执行：
-      Windows 上的 Codex/Claude/DeepSeek Harness 就在 Windows 的 Python 里运行，WSL 里的就在 WSL 里运行。
+  python3 install.py install --platform antigravity|claude|codex|dsh [--target 目录] [--dry-run] [--force]
+      安装到平台目录（默认 ~/.gemini/config、~/.claude、~/.codex 或 ~/.dsh）。在助手实际运行的那一侧执行：
+      Windows 上的 Antigravity/Codex/Claude/DeepSeek Harness 就在 Windows 的 Python 里运行，WSL 里的就在 WSL 里运行。
       - 动到的已有文件先备份到 <目标>/.harness-backup/<时间>/。
       - CLAUDE.md / AGENTS.md 里只替换 harness 标记块，块外内容保留；
         旧版 harness 整体管理的文件（开头有 ai-harness:managed-global-agents）整体替换。
@@ -24,23 +24,35 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CORE = ROOT / "core"
-SKILLS = ("bugfix", "review", "gto", "project-ops")
+# 6 个生成的 OpenSpec 技能保持上游原样，不套用 harness 的 150 行手册预算。
+VENDORED_SKILLS = ("openspec-explore", "openspec-propose", "openspec-apply-change",
+                   "openspec-archive-change", "openspec-sync-specs", "openspec-update-change")
+OPENSPEC_SKILLS = ("openspec-workflow", *VENDORED_SKILLS)
+SKILLS = ("bugfix", "review", "gto", "project-ops", "ddd", *OPENSPEC_SKILLS)
 LEGACY_SKILLS = ("global-task-orchestrator", "gto-standalone", "fix-closure-gate",
                  "command-failure-memory", "pre-dev-benchmark", "long-task")
 # 旧版里由用户自己装、内容已收编进 harness 的 skill：没有标记也视为 harness 的。
-ADOPTED_SKILLS = ("project-ops",)
+ADOPTED_SKILLS = ("project-ops", *OPENSPEC_SKILLS)
 MARKER = ".harness-managed"
 AGENT_MARKER = "<!-- harness-managed -->"
 BEGIN, END = "<!-- harness-v2:begin -->", "<!-- harness-v2:end -->"
 LEGACY_MARK = "ai-harness:managed-global-agents"
 PLATFORM = {
+    "antigravity": {"entry": "AGENTS.md", "default": Path.home() / ".gemini" / "config", "extra": None},
     "claude": {"entry": "CLAUDE.md", "default": Path.home() / ".claude", "extra": ("hooks", "拦截器")},
     "codex": {"entry": "AGENTS.md", "default": Path.home() / ".codex", "extra": ("wsl-env", "WSL 环境检查工具")},
     "dsh": {"entry": "AGENTS.md", "default": Path.home() / ".dsh", "extra": None},  # DeepSeek Harness
 }
 
+ANTIGRAVITY_FILE_LIMIT = 24000
 # 篇幅预算：超出就说明在膨胀，先删再加。守则和任务分级每次都会加载，所以合在一起算。
-BUDGET = {"always_loaded_lines": 170, "rule_file_lines": 60, "rules_total_lines": 300, "skill_lines": 150}
+BUDGET = {
+    "always_loaded_lines": 170,
+    "rule_file_lines": 60,
+    "rules_total_lines": 300,
+    "skill_lines": 150,
+    "antigravity_entry_bytes": 23600,
+}
 DATE_RE = re.compile(r"\b20\d{2}-?\d{2}-?\d{2}\b")
 
 
@@ -82,6 +94,8 @@ def check(root=ROOT):
             errors.append(f"{f.relative_to(root)} {n} 行，超过 {BUDGET['rule_file_lines']} 行预算")
     if total > BUDGET["rules_total_lines"]:
         errors.append(f"细则合计 {total} 行，超过 {BUDGET['rules_total_lines']} 行预算")
+    if not (core / "rules" / "openspec.md").is_file():
+        errors.append("缺少 core/rules/openspec.md（OpenSpec 工作流入口）")
     # 规范里不写日期和实施状态：历史放 archive/ 和 docs/tasks/。
     norm_files = [*core.rglob("*.md"), *(root / "platforms").rglob("*.md"), *(root / "skills").rglob("*.md")]
     for f in norm_files:
@@ -104,26 +118,38 @@ def check(root=ROOT):
         fm = frontmatter(f.read_text(encoding="utf-8"))
         if fm.get("name") != name or not fm.get("description"):
             errors.append(f"skills/{name}/SKILL.md 的 frontmatter 需要 name: {name} 和 description")
-        if name != "project-ops" and lines(f) > BUDGET["skill_lines"]:
+        if name != "project-ops" and name not in VENDORED_SKILLS and lines(f) > BUDGET["skill_lines"]:
             errors.append(f"skills/{name}/SKILL.md {lines(f)} 行，超过 {BUDGET['skill_lines']} 行预算")
     for tpl in ("plan.md", "progress.md", "acceptance.md", "flows/tiny.md", "flows/regular.md", "flows/gto.md"):
         if not (core / "templates" / tpl).is_file():
             errors.append(f"缺少 core/templates/{tpl}（阶段登记工具要用）")
     if not (core / "tools" / "task.py").is_file():
         errors.append("缺少 core/tools/task.py")
+    for p in sorted(PLATFORM):
+        if not (root / "platforms" / p / "appendix.md").is_file():
+            errors.append(f"缺少 platforms/{p}/appendix.md")
+    if (root / "platforms" / "antigravity" / "appendix.md").is_file():
+        rep_hdir = PLATFORM["antigravity"]["default"] / "harness"
+        if len(rep_hdir.as_posix()) < 64:
+            rep_hdir = Path("/" + "x" * 55) / "harness"
+        agy_bytes = len(entry_block("antigravity", rep_hdir, root=root).encode("utf-8"))
+        if agy_bytes > BUDGET["antigravity_entry_bytes"] or agy_bytes >= ANTIGRAVITY_FILE_LIMIT:
+            errors.append(f"Antigravity 入口块 {agy_bytes} 字节，超过 {BUDGET['antigravity_entry_bytes']} 字节预算"
+                          f"（单文件上限 {ANTIGRAVITY_FILE_LIMIT:,} 字节）")
     return errors
 
 
 # ---------- 合并入口文件和 settings ----------
 
-def entry_block(platform, hdir):
-    con = (CORE / "CONSTITUTION.md").read_text(encoding="utf-8").strip()
-    levels = (CORE / "levels.md").read_text(encoding="utf-8").strip()
-    appendix = (ROOT / "platforms" / platform / "appendix.md").read_text(encoding="utf-8").strip()
-    root = hdir.as_posix()
+def entry_block(platform, hdir, root=ROOT):
+    core = root / "core"
+    con = (core / "CONSTITUTION.md").read_text(encoding="utf-8").strip()
+    levels = (core / "levels.md").read_text(encoding="utf-8").strip()
+    appendix = (root / "platforms" / platform / "appendix.md").read_text(encoding="utf-8").strip()
+    hroot = hdir.as_posix()
     return (f"{BEGIN}\n<!-- 由 harness install.py 生成。要改请改 harness 仓库后重新安装 -->\n"
-            f"守则中提到的 `rules/`、`templates/`、`glossary.md` 等文件都在 `{root}` 下。\n\n"
-            f"{con}\n\n{levels}\n\n{appendix.replace('<HARNESS_ROOT>', root)}\n{END}\n")
+            f"守则中提到的 `rules/`、`templates/`、`glossary.md` 等文件都在 `{hroot}` 下。\n\n"
+            f"{con}\n\n{levels}\n\n{appendix.replace('<HARNESS_ROOT>', hroot)}\n{END}\n")
 
 
 def merge_entry(existing, block):
@@ -226,7 +252,25 @@ class Installer:
                 (dst / MARKER).write_text("由 harness install.py 安装\n", encoding="utf-8")
 
 
+def antigravity_adjacent_entries(t):
+    candidates = [t / "GEMINI.md", t / "rules" / "AGENTS.md", t / "rules" / "GEMINI.md"]
+    if t.name == "config" and t.parent.name == ".gemini":
+        candidates.extend([t.parent / "AGENTS.md", t.parent / "GEMINI.md"])
+    dups = []
+    for p in candidates:
+        if p.is_file():
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            if any(m in txt for m in (BEGIN, END, LEGACY_MARK)):
+                dups.append(str(p))
+    return dups
+
+
 def plan_conflicts(platform, t, force):
+    if platform == "antigravity":
+        dups = antigravity_adjacent_entries(t)
+        if dups:
+            raise InstallError("相邻全局规则文件已含 harness 标记，安装会导致多份 .md 重复注入上下文："
+                               + "、".join(dups) + "。请先清理上述重复文件后再安装")
     conflicts = []
     for name in SKILLS:
         d = t / "skills" / name
@@ -257,6 +301,11 @@ def install(platform, target, dry_run, force=False):
         plan_conflicts(platform, t, force)
         new_entry, how = merge_entry(entry.read_text(encoding="utf-8") if entry.exists() else None,
                                      entry_block(platform, hdir))
+        if platform == "antigravity":
+            nbytes = len(new_entry.encode("utf-8"))
+            if nbytes >= ANTIGRAVITY_FILE_LIMIT:
+                raise InstallError(f"合并后的 AGENTS.md 共 {nbytes} 字节，达到或超过 Antigravity 单文件上限 "
+                                   f"{ANTIGRAVITY_FILE_LIMIT:,} 字节；请精简入口文件里的自定义内容后重试")
         if platform == "claude":
             settings = t / "settings.json"
             new_settings = merge_settings(settings.read_text(encoding="utf-8") if settings.exists() else None,

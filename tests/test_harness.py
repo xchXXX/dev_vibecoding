@@ -258,7 +258,6 @@ class DoneCheckTest(unittest.TestCase):
         task.register(d, "plan-ready", "写好了")
         self.assertIsNone(self.check(("user", "修个 bug"), ("bash", cmd, "已登记")))  # 等批准：可以停
         task.register(d, "approved", "批准", quote="可以")
-        task.register(d, "tests", "写了")
         task.register(d, "implemented", "改完")
         why = self.check(("user", "可以"), ("edit", str(self.root / "a.py")),
                          ("bash", "python3 -m unittest discover -s tests", "Ran 3 tests\nOK"),
@@ -273,7 +272,6 @@ class DoneCheckTest(unittest.TestCase):
         fill_plan(d)
         task.register(d, "plan-ready", "写好了")
         task.register(d, "approved", "批准", quote="可以")
-        task.register(d, "tests", "写了")
         task.register(d, "implemented", "改完")
         why = self.check(("user", "继续"),
                          ("bash", f"python3 task.py stage {d} review 通过 --result pass",
@@ -314,11 +312,10 @@ class DoneCheckTest(unittest.TestCase):
         self.approved_task()
         why = self.check(("user", "继续"), ("edit", str(self.root / "a.py")),
                          ("bash", "python3 -m unittest discover -s tests", "Ran 3 tests\nOK"))
-        self.assertIn("写测试", why)
+        self.assertIn("实现", why)
 
     def test_review_without_subagent_flagged(self):
         d = self.approved_task()
-        task.register(d, "tests", "写了")
         task.register(d, "implemented", "改完")
         task.register(d, "review", "自己审了", result="pass")
         why = self.check(("user", "继续"), ("bash", f"python3 task.py stage {d} review 通过 --result pass", ""))
@@ -353,7 +350,6 @@ class DoneCheckTest(unittest.TestCase):
 
     def test_flow_and_test_problems_combined(self):
         d = self.approved_task()
-        task.register(d, "tests", "写了")
         task.register(d, "implemented", "改完")
         why = self.check(("user", "继续"), ("edit", str(self.root / "a.py")),
                          ("bash", f"python3 task.py stage {d} implemented 改完", ""))
@@ -384,7 +380,37 @@ def fill_plan(d):
     f = Path(d) / "plan.md"
     text = re.sub(r"(^## (?:要同步的文档|关键前提)\s*$).*?(?=^## )", r"\1\n无\n\n", f.read_text(encoding="utf-8"),
                   flags=re.M | re.S)
-    f.write_text(re.sub(r"<(?!br|!--)[^<>\n]{1,60}>", "已填写", text), encoding="utf-8")
+    text = re.sub(r"<(?!br|!--)[^<>\n]{1,60}>", "已填写", text)
+    f.write_text(text, encoding="utf-8")
+    if "level: gto" in text:
+        # GTO 必须有角色表，步骤表“谁做”只能用角色表编号或 lead
+        set_roles(d, [("lead", "主协调者", "docs/tasks/"), ("impl-core", "实现", "src/")])
+    set_steps(d, [("S1", "lead", "代码改动", "无", "待做")])
+
+
+def set_roles(d, rows):
+    """把“本次角色与写范围”表换成给定的行：[(角色编号, 做什么, 写范围)]。"""
+    import re
+    f = Path(d) / "plan.md"
+    table = "| 角色编号 | 做什么 | 写范围 |\n|---|---|---|\n" + "".join(
+        f"| {a} | {b} | {c} |\n" for a, b, c in rows)
+    f.write_text(re.sub(r"\| 角色编号 \| 做什么 \| 写范围 \|\n\|[-|]+\|\n(?:\|.*\|\n?)*",
+                        lambda m: table, f.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+
+
+def set_steps(d, rows):
+    """替换新版或旧版步骤表：[(步骤 ID, 谁做, 交付什么, 前置步骤 ID, 状态)]。"""
+    import re
+    f = Path(d) / "plan.md"
+    table = ("| 步骤 ID | 谁做 | 交付什么 | 前置步骤 ID / 能否并行 | 状态 |\n|---|---|---|---|---|\n"
+             + "".join(f"| {a} | {b} | {c} | {e} | {s} |\n" for a, b, c, e, s in rows))
+    pattern = (r"\| (?:步骤 ID|步骤) \| 谁做 \| 交付什么 \| "
+               r"(?:前置步骤 ID / 能否并行|前置条件 / 能否并行) \| 状态 \|\n"
+               r"\|[-|]+\|\n(?:\|.*\|\n?)*")
+    text, count = re.subn(pattern, lambda _: table, f.read_text(encoding="utf-8"), count=1)
+    if count != 1:
+        raise AssertionError("任务方案模板没有可替换的步骤表")
+    f.write_text(text, encoding="utf-8")
 
 
 def set_docs(d, rows):
@@ -415,15 +441,6 @@ def set_premises(d, rows, decide=None):
     f.write_text(text, encoding="utf-8")
 
 
-def gto_to_review_pass(d):
-    """GTO 任务从批准走到第一批审查通过（没有“先改”文档，不用文档审查）。"""
-    task.register(d, "plan-ready", "写好了")
-    task.register(d, "approved", "批准", quote="可以")
-    task.register(d, "tests", "写了")
-    task.register(d, "implemented", "第一批完成")
-    task.register(d, "review", "第一批通过", result="pass")
-
-
 def make_task(root, level="regular", task_id="20261105-demo"):
     task.cmd_new(str(root), task_id, "演示任务", level)
     return Path(root) / "docs" / "tasks" / task_id
@@ -436,6 +453,11 @@ def set_ac(d, result):
     t = re.sub(r"^\| AC-01 .*\n", "", t, flags=re.M)
     f.write_text(t.replace("|---|---|---|---|\n", f"|---|---|---|---|\n| AC-01 | {result} | 见日志 | 无 |\n", 1),
                  encoding="utf-8")
+
+
+def stage_of(d):
+    """当前阶段（和 task.py status 看到的一样）。"""
+    return task.effective(task.stages((Path(d) / "progress.md").read_text(encoding="utf-8")))
 
 
 class TaskToolTest(unittest.TestCase):
@@ -454,10 +476,10 @@ class TaskToolTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.d.iterdir()), ["acceptance.md", "plan.md", "progress.md"])
         plan = (self.d / "plan.md").read_text(encoding="utf-8")
         for s in ("level: regular", "status: draft", "# 演示任务", "## 涉及的部件", "## 施工流程",
-                  "```mermaid", "标准流程（常规任务）", "独立审查", "独立验收"):
+                  "```mermaid", "标准流程（常规任务）", "独立代码审查", "独立验收"):
             self.assertIn(s, plan)
         gto = make_task(self.root, "gto", "20261105-big")
-        self.assertIn("测试子代理", (gto / "plan.md").read_text(encoding="utf-8"))
+        self.assertIn("实现代理", (gto / "plan.md").read_text(encoding="utf-8"))
         with self.assertRaises(task.TaskError):
             task.cmd_new(str(self.root), "Demo Task", "x", "regular")
 
@@ -494,7 +516,7 @@ class TaskToolTest(unittest.TestCase):
         set_docs(d, [("`docs/api.md`", "先改", "x"), ("旧说明", "不用改：不涉及", "无")])
         self.assertIn("plan-ready", task.register(d, "plan-ready", "写好了"))
 
-    def test_docs_first_checked_at_tests_and_after_at_implemented(self):
+    def test_usage_docs_checked_at_implemented(self):
         import datetime, os, time
         fill_plan(self.d)
         set_docs(self.d, [("接口说明 `docs/api.md`", "先改", "加除法"), ("`README.md`", "实现后", "用法"),
@@ -505,13 +527,12 @@ class TaskToolTest(unittest.TestCase):
         later = datetime.datetime.now() + datetime.timedelta(minutes=5)
         self.stage("plan-ready", "写好了")
         self.stage("approved", "批准", quote="可以", now=later)  # 文件都是批准之前改的
+        # “先改”和“实现后”两类文档都在登记实现完成时核对；“不用改”不查
         with self.assertRaises(task.TaskError) as e:
-            self.stage("tests", "写了测试")
+            self.stage("implemented", "改完")
         self.assertIn("docs/api.md", str(e.exception))
-        self.assertNotIn("README", str(e.exception))
         future = time.time() + 600
         os.utime(api, (future, future))
-        self.stage("tests", "写了测试")
         with self.assertRaises(task.TaskError) as e:
             self.stage("implemented", "改完")
         self.assertIn("README.md", str(e.exception))
@@ -519,7 +540,7 @@ class TaskToolTest(unittest.TestCase):
         self.stage("implemented", "改完")
 
     def test_doc_check_edges(self):
-        import datetime, os, time
+        import os, time
         fill_plan(self.d)
         # 字段名不算路径；“不用改”必须写原因
         set_docs(self.d, [("字段 `user.name` 见 `docs/api.md`", "先改", "x"), ("`docs/b.md`", "不用改", "")])
@@ -527,42 +548,38 @@ class TaskToolTest(unittest.TestCase):
             self.stage("plan-ready", "写好了")
         self.assertIn("原因", str(e.exception))
         self.assertEqual(task.doc_rows(task.read(self.d, "plan.md"))[0][0], ["docs/api.md"])
-        # 列整个 docs/ 目录：任务记录自己的改动不算
-        set_docs(self.d, [("`docs/`", "先改", "x")])
+        # 列整个 docs/ 目录：“实现后”的目录要在批准后改过，任务记录自己的改动不算
+        set_docs(self.d, [("`docs/`", "实现后", "x")])
         (self.root / "docs" / "api.md").write_text("旧", encoding="utf-8")
         old = time.time() - 7200
         os.utime(self.root / "docs" / "api.md", (old, old))
-        t0 = datetime.datetime.now()
         self.stage("plan-ready", "写好了")
-        self.stage("approved", "批准", quote="可以", now=t0 - datetime.timedelta(hours=1))
+        self.stage("approved", "批准", quote="可以")
         with self.assertRaises(task.TaskError):
-            self.stage("tests", "写了")
-        # 批准后改好文档；用户改方案重新批准，已改好的文档不用再改一次
-        os.utime(self.root / "docs" / "api.md", (time.time() - 1800, time.time() - 1800))
-        self.stage("plan-ready", "改了方案")
-        self.stage("approved", "再批准", quote="可以", now=t0)
-        self.stage("tests", "写了")
+            self.stage("implemented", "改完")
+        os.utime(self.root / "docs" / "api.md", (time.time() + 600, time.time() + 600))
+        self.stage("implemented", "改完")
 
     def test_doc_table_rechecked_during_construction(self):
-        import os, time
         fill_plan(self.d)
         set_docs(self.d, [("`docs/api.md`", "先改", "x"), ("`README.md`", "实现后", "y")])
         self.stage("plan-ready", "写好了")
         self.stage("approved", "批准", quote="可以")
         set_docs(self.d, [("`docs/api.md`", "以后再说", "x"), ("`README.md`", "实现后", "y")])
         with self.assertRaises(task.TaskError) as e:
-            self.stage("tests", "写了")
+            self.stage("implemented", "改完")
         self.assertIn("以后再说", str(e.exception))
         set_docs(self.d, [("`README.md`", "实现后", "y")])  # 整行删掉
         with self.assertRaises(task.TaskError) as e:
-            self.stage("tests", "写了")
+            self.stage("implemented", "改完")
         self.assertIn("docs/api.md", str(e.exception))
         set_docs(self.d, [("`docs/api.md`", "实现后", "x"), ("`README.md`", "实现后", "y")])  # 偷偷推迟
         with self.assertRaises(task.TaskError) as e:
-            self.stage("tests", "写了")
+            self.stage("implemented", "改完")
         self.assertIn("推迟", str(e.exception))
-        set_docs(self.d, [("`docs/api.md`", "不用改：已经写好了", "无"), ("`README.md`", "实现后", "y")])
-        self.stage("tests", "写了")
+        set_docs(self.d, [("`docs/api.md`", "不用改：已经写好了", "无"),
+                          ("`README.md`", "不用改：这次不涉及", "无")])
+        self.stage("implemented", "改完")
 
     def test_premise_section_rules(self):
         import re
@@ -634,185 +651,185 @@ class TaskToolTest(unittest.TestCase):
         set_premises(self.d, [("测试能跑", "跑了测试", "成立：2 个测试通过")], "无")
         self.assertIn("plan-ready", self.stage("plan-ready", "写好了"))
 
-    def test_gto_docs_review_before_tests(self):
-        import os, time
-        d = make_task(self.root, "gto", "20261106-gto")
+    def test_gto_usage_docs_checked_at_implemented(self):
+        import datetime, os, time
+        d = make_task(self.root, "gto", "20261106-gto-usage")
         fill_plan(d)
-        set_docs(d, [("`docs/api.md`", "先改", "x")])
-        (self.root / "docs" / "api.md").write_text("旧", encoding="utf-8")
+        set_docs(d, [("`README.md`", "实现后", "用法")])
+        readme = self.root / "README.md"
+        readme.write_text("旧", encoding="utf-8")
+        later = datetime.datetime.now() + datetime.timedelta(minutes=5)
         task.register(d, "plan-ready", "写好了")
-        task.register(d, "approved", "批准", quote="可以")
-        future = time.time() + 600
-        os.utime(self.root / "docs" / "api.md", (future, future))
+        task.register(d, "approved", "批准", quote="可以", now=later)
+        # GTO 也不再单独做文档审查；登记实现完成时统一核对“实现后”的文档
         with self.assertRaises(task.TaskError) as e:
-            task.register(d, "tests", "写了")
-        self.assertIn("文档审查", str(e.exception))
-        task.register(d, "docs", "审查者说文档有问题", result="fail")
-        self.assertTrue(task.edit_allowed(self.root))
-        task.register(d, "docs", "改好后复查通过", result="pass")
-        self.assertTrue(task.edit_allowed(self.root))
-        self.assertIn("tests", task.register(d, "tests", "写了"))
-        # 常规任务没有文档审查这一步
+            task.register(d, "implemented", "做了")
+        self.assertIn("README.md", str(e.exception))
+        os.utime(readme, (time.time() + 600, time.time() + 600))
+        task.register(d, "implemented", "做了")
+
+    def test_review_after_pass_records_follow_up(self):
         fill_plan(self.d)
         self.stage("plan-ready", "写好了")
         self.stage("approved", "批准", quote="可以")
-        with self.assertRaises(task.TaskError):
-            self.stage("docs", "审", result="pass")
+        self.stage("implemented", "改完")
+        self.stage("review", "第 1 轮通过", result="pass")
+        allowed = task.allowed_next("regular", task.stages((self.d / "progress.md").read_text(encoding="utf-8")))
+        self.assertIn("acceptance", allowed)  # 原顺序不变：通过后仍可直接验收
+        self.assertIn("review", allowed)  # P2 修完后的复查也要能登记
+        # P2 修完后原审查者复查：允许在 review:pass 之后再登记一次 review
+        self.stage("review", "第 2 轮复查通过", result="pass")
+        self.assertEqual(stage_of(self.d), "review:pass")
+        lines = [x for x in (self.d / "progress.md").read_text(encoding="utf-8").splitlines()
+                 if x.startswith("- [阶段] review:pass")]
+        self.assertEqual(len(lines), 2)  # 进度里两轮审查都有记录
+        self.stage("acceptance", "通过", result="pass")
+        self.assertEqual(stage_of(self.d), "acceptance:pass")
 
-    def test_gto_batches_check_usage_docs_before_acceptance(self):
-        import os, time
-        d = make_task(self.root, "gto", "20261106-batch-docs")
-        fill_plan(d)
-        set_docs(d, [("`README.md`", "实现后", "用法")])
-        (self.root / "README.md").write_text("旧", encoding="utf-8")
-        old = time.time() - 7200
-        os.utime(self.root / "README.md", (old, old))
-        gto_to_review_pass(d)  # 第一批登记“实现完成”时不要求先改用法文档
-        task.register(d, "batch", "开始第 2 批")
-        task.register(d, "implemented", "第二批完成")
-        task.register(d, "review", "第二批通过", result="pass")
-        with self.assertRaises(task.TaskError) as e:
-            task.register(d, "acceptance", "验收", result="pass")
-        self.assertIn("README.md", str(e.exception))
-        future = time.time() + 600
-        os.utime(self.root / "README.md", (future, future))
-        task.register(d, "acceptance", "验收", result="pass")
-
-    def test_gto_reapproval_keeps_docs_review_when_docs_unchanged(self):
-        import os, time
-        d = make_task(self.root, "gto", "20261106-reapprove")
-        fill_plan(d)
-        set_docs(d, [("`docs/api.md`", "先改", "x")])
-        (self.root / "docs" / "api.md").write_text("旧", encoding="utf-8")
-        task.register(d, "plan-ready", "写好了")
-        task.register(d, "approved", "批准", quote="可以")
-        future = time.time() + 600
-        os.utime(self.root / "docs" / "api.md", (future, future))
-        task.register(d, "docs", "审过", result="pass")
-        task.register(d, "tests", "写了")
-        task.register(d, "implemented", "做了")
-        task.register(d, "review", "有问题", result="fail")
-        task.register(d, "plan-ready", "用户改了方案")
-        task.register(d, "approved", "再批准", quote="可以")
-        self.assertIn("tests", task.register(d, "tests", "文档清单没变，不用重审"))
-        # 文档清单变了要重审
-        (self.root / "docs" / "b.md").write_text("新", encoding="utf-8")
-        os.utime(self.root / "docs" / "b.md", (future, future))
-        task.register(d, "implemented", "做了")
-        task.register(d, "review", "有问题", result="fail")
-        set_docs(d, [("`docs/api.md`", "先改", "x"), ("`docs/b.md`", "先改", "y")])
-        task.register(d, "plan-ready", "又改了方案，多了一份先改文档")
-        task.register(d, "approved", "再批准", quote="可以")
-        with self.assertRaises(task.TaskError) as e:
-            task.register(d, "tests", "写了")
-        self.assertIn("重新", str(e.exception))
-        # 清单变短（一份改成“不用改”）不用重审；说明里伪造的清单不算数
-        task.register(d, "docs", "重审通过（说明里写了（审过的文档：docs/api.md、docs/b.md、docs/c.md））", result="pass")
-        task.register(d, "tests", "写了")
-        task.register(d, "implemented", "做了")
-        task.register(d, "review", "有问题", result="fail")
-        set_docs(d, [("`docs/api.md`", "先改", "x"), ("`docs/b.md`", "不用改：已够用", "无"),
-                     ("`docs/c.md`", "先改", "z")])
-        (self.root / "docs" / "c.md").write_text("新", encoding="utf-8")
-        os.utime(self.root / "docs" / "c.md", (future, future))
-        task.register(d, "plan-ready", "加了 c")
-        task.register(d, "approved", "再批准", quote="可以")
-        with self.assertRaises(task.TaskError):
-            task.register(d, "tests", "c 没审过，伪造的清单不算")
-        set_docs(d, [("`docs/api.md`", "先改", "x"), ("`docs/b.md`", "不用改：已够用", "无"),
-                     ("`docs/c.md`", "不用改：这次先不做", "无")])
-        self.assertIn("tests", task.register(d, "tests", "清单变短，不用重审"))
-
-    def test_gto_docs_content_change_needs_rereview(self):
-        import os, time
-        d = make_task(self.root, "gto", "20261107-fp")
-        fill_plan(d)
-        set_docs(d, [("`docs/api.md`", "先改", "x")])
-        api = self.root / "docs" / "api.md"
-        api.write_text("旧", encoding="utf-8")
-        task.register(d, "plan-ready", "写好了")
-        task.register(d, "approved", "批准", quote="可以")
-        api.write_text("审过的版本", encoding="utf-8")
-        future = time.time() + 600
-        os.utime(api, (future, future))
-        task.register(d, "docs", "审过", result="pass")
-        task.register(d, "tests", "写了")
-        task.register(d, "implemented", "做了")
-        task.register(d, "review", "有问题", result="fail")
-        # 只打开存一下、内容没变：不用重审
-        os.utime(api, (future + 60, future + 60))
-        task.register(d, "plan-ready", "改了方案")
-        task.register(d, "approved", "再批准", quote="可以")
-        task.register(d, "tests", "内容没变，不用重审")
-        task.register(d, "implemented", "做了")
-        task.register(d, "review", "有问题", result="fail")
-        # 内容被大改：要重审
-        api.write_text("返工时改了一大半", encoding="utf-8")
-        task.register(d, "plan-ready", "又改了方案")
-        task.register(d, "approved", "再批准", quote="可以")
-        with self.assertRaises(task.TaskError) as e:
-            task.register(d, "tests", "写了")
-        self.assertIn("内容变了", str(e.exception))
-
-    def test_gto_docs_changed_after_review_can_be_reviewed_again(self):
-        import os, time
-        d = make_task(self.root, "gto", "20261107-again")
-        fill_plan(d)
-        set_docs(d, [("`docs/api.md`", "先改", "x")])
-        api = self.root / "docs" / "api.md"
-        api.write_text("旧", encoding="utf-8")
-        task.register(d, "plan-ready", "写好了")
-        task.register(d, "approved", "批准", quote="可以")
-        api.write_text("第一版", encoding="utf-8")
-        future = time.time() + 600
-        os.utime(api, (future, future))
-        task.register(d, "docs", "审过", result="pass")
-        api.write_text("审完又改了", encoding="utf-8")
-        with self.assertRaises(task.TaskError) as e:
-            task.register(d, "tests", "写了")
-        self.assertIn("内容变了", str(e.exception))
-        tasks = [x for x in task.project_tasks(self.root) if x["id"] == d.name]
-        self.assertIn("文档审查", task.next_step_hint(tasks[0]))  # 提示和拒绝理由一致
-        task.register(d, "docs", "再审一次", result="pass")  # 不用重新批准
-        self.assertIn("tests", task.register(d, "tests", "写了"))
-
-    def test_fingerprint_edges(self):
-        (self.root / "docs" / "spec").mkdir(parents=True)
-        (self.root / "docs" / "spec" / "a.md").write_text("内容", encoding="utf-8")
-        before = task.fingerprint(self.root, "docs/spec")
-        (self.root / "docs" / "spec" / "__pycache__").mkdir()
-        (self.root / "docs" / "spec" / "__pycache__" / "x.pyc").write_bytes(b"1")
-        self.assertEqual(task.fingerprint(self.root, "docs/spec"), before)  # 缓存文件不算
-        (self.root / "docs" / "a#b.md").write_text("x", encoding="utf-8")
-        snap = "docs/a#b.md#" + task.fingerprint(self.root, "docs/a#b.md")
-        self.assertEqual(task.parse_reviewed(snap), {"docs/a#b.md": task.fingerprint(self.root, "docs/a#b.md")})
-
-    def test_gto_without_first_docs_skips_docs_review(self):
-        d = make_task(self.root, "gto", "20261106-gto2")
-        fill_plan(d)
-        task.register(d, "plan-ready", "写好了")
-        task.register(d, "approved", "批准", quote="可以")
-        self.assertIn("tests", task.register(d, "tests", "写了"))
-
-    def test_gto_batches(self):
-        d = make_task(self.root, "gto", "20261106-batch")
-        fill_plan(d)
-        gto_to_review_pass(d)
-        self.assertFalse(task.edit_allowed(self.root))  # 审查通过后门锁上
-        task.register(d, "batch", "开始第 2 批")
-        self.assertTrue(task.edit_allowed(self.root))  # 签了“开始下一批”门重新打开
-        with self.assertRaises(task.TaskError):
-            task.register(d, "acceptance", "直接验收", result="pass")
-        task.register(d, "implemented", "第二批完成")
-        task.register(d, "review", "第二批通过", result="pass")
-        task.register(d, "acceptance", "通过", result="pass")
-        # 常规任务不能分批
+    def test_review_after_pass_can_fail_back_to_implemented(self):
         fill_plan(self.d)
-        for st, kw in (("plan-ready", {}), ("approved", {"quote": "可以"}), ("tests", {}), ("implemented", {}),
+        for st, kw in (("plan-ready", {}), ("approved", {"quote": "可以"}), ("implemented", {}),
                        ("review", {"result": "pass"})):
             self.stage(st, "x", **kw)
-        with self.assertRaises(task.TaskError):
-            self.stage("batch", "开始第 2 批")
+        self.stage("review", "复查有问题", result="fail")
+        self.assertEqual(stage_of(self.d), "review:fail")
+        self.stage("implemented", "按复查意见修完")
+        self.stage("review", "再复查通过", result="pass")
+        self.assertEqual(stage_of(self.d), "review:pass")
+
+    def test_role_table_rules(self):
+        gto = make_task(self.root, "gto", "20261106-roles")
+        fill_plan(gto)
+        set_roles(gto, [])  # GTO 缺角色表
+        with self.assertRaises(task.TaskError) as e:
+            task.register(gto, "plan-ready", "写好了")
+        self.assertIn("本次角色与写范围", str(e.exception))
+        set_roles(gto, [("impl-backend", "后端实现", "modules/sfe-core/"), ("reviewer", "审查", "只读")])
+        task.register(gto, "plan-ready", "写好了")
+        self.assertEqual(stage_of(gto), "plan-ready")
+        # 非法名字
+        for i, bad in enumerate(("agent1", "helper", "子代理-a")):
+            with self.subTest(bad=bad):
+                d = make_task(self.root, "gto", f"2026110{i + 7}-bad")
+                fill_plan(d)
+                set_roles(d, [(bad, "做", "src/")])
+                with self.assertRaises(task.TaskError) as e:
+                    task.register(d, "plan-ready", "写好了")
+                self.assertIn("职责-对象", str(e.exception))
+        # 重复编号
+        set_roles(gto, [("impl-core", "后端", "src/"), ("impl-core", "前端", "web/")])
+        with self.assertRaises(task.TaskError) as e:
+            task.register(gto, "plan-ready", "写好了")
+        self.assertIn("角色编号“impl-core”重复", str(e.exception))
+        # 写范围为空
+        set_roles(gto, [("impl-core", "后端", "")])
+        with self.assertRaises(task.TaskError) as e:
+            task.register(gto, "plan-ready", "写好了")
+        self.assertIn("角色“impl-core”的写范围是空的", str(e.exception))
+        # 步骤“谁做”写了角色表里没有的编号
+        set_roles(gto, [("impl-backend", "后端", "src/"), ("reviewer", "审查", "只读")])
+        set_steps(gto, [("1. 实现", "impl-web", "代码", "无", "待做")])
+        with self.assertRaises(task.TaskError) as e:
+            task.register(gto, "plan-ready", "写好了")
+        self.assertIn("“impl-web”，不在角色表里", str(e.exception))
+        # 步骤“谁做”写 lead 可以
+        set_steps(gto, [("1. 实现", "lead", "代码", "无", "待做")])
+        task.register(gto, "plan-ready", "写好了")
+        self.assertEqual(stage_of(gto), "plan-ready")
+        # regular 没有角色表不报错；有角色表时步骤归属也要核对
+        reg = make_task(self.root, "regular", "20261106-norole")
+        fill_plan(reg)
+        set_roles(reg, [])
+        task.register(reg, "plan-ready", "写好了")
+        self.assertEqual(stage_of(reg), "plan-ready")
+        reg2 = make_task(self.root, "regular", "20261107-role-regular")
+        fill_plan(reg2)
+        set_roles(reg2, [("impl-backend", "后端", "src/")])
+        set_steps(reg2, [("1. 实现", "impl-web", "代码", "无", "待做")])
+        with self.assertRaises(task.TaskError) as e:
+            task.register(reg2, "plan-ready", "写好了")
+        self.assertIn("“impl-web”，不在角色表里", str(e.exception))
+
+    def test_gto_steps_use_role_ids(self):
+        # 方案里的“实现子代理/主协调者”要落到角色表编号；步骤表只写编号
+        d = make_task(self.root, "gto", "20261110-role-ids")
+        fill_plan(d)
+        set_roles(d, [("lead", "主协调者", "docs/tasks/"), ("impl-backend", "实现子代理", "core/"),
+                      ("reviewer", "审查", "只读")])
+        set_steps(d, [("S1", "impl-backend", "代码", "无", "待做"),
+                      ("S2", "impl-backend", "代码", "S1", "待做"),
+                      ("S3", "lead", "对账", "S2", "待做")])
+        task.register(d, "plan-ready", "写好了")
+        self.assertEqual(stage_of(d), "plan-ready")
+        # 手册式中文职责名不是角色编号：不在角色表里就拒绝
+        d2 = make_task(self.root, "gto", "20261110-handbook-owner")
+        fill_plan(d2)
+        set_roles(d2, [("lead", "主协调者", "docs/tasks/"), ("impl-backend", "实现子代理", "core/")])
+        set_steps(d2, [("S1", "测试子代理", "测试", "无", "待做")])
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d2, "plan-ready", "写好了")
+        self.assertIn("“测试子代理”，不在角色表里", str(e.exception))
+
+    def test_scope_command(self):
+        d = make_task(self.root, "gto", "20261106-scope")
+        fill_plan(d)
+        (self.root / "core").mkdir()  # 写范围只写目录名、不带结尾 / 时，按实际存在的目录匹配
+        set_roles(d, [("impl-backend", "后端", "modules/sfe-core/、modules/api.py"),
+                      ("impl-core", "核心", "core"),
+                      ("impl-web", "前端", "modules/web/src/board.tsx"),
+                      ("lead", "主协调", "docs/"),
+                      ("reviewer", "审查", "只读")])
+        code, out = quiet(task.main, ["scope", str(d), "modules/sfe-core/domain/x.py"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("impl-backend", out)
+        code, out = quiet(task.main, ["scope", str(d), "modules/web/src/board.tsx"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("impl-web", out)  # 文件精确匹配
+        code, out = quiet(task.main, ["scope", str(d), "core/tools/task.py"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("impl-core", out)  # 目录不带结尾 / 也按目录前缀
+        code, out = quiet(task.main, ["scope", str(d), "docs/tasks/x/plan.md"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("lead", out)
+        code, out = quiet(task.main, ["scope", str(d), "modules/web/src/other.tsx",
+                                     "modules/sfe-core/domain/y.py"])
+        self.assertEqual(code, 1, out)  # 有一个路径没归属就算不通过
+        self.assertIn("impl-backend", out)
+        self.assertIn("不属于任何角色的写范围", out)
+        # 任务没有角色表
+        reg = make_task(self.root, "regular", "20261106-noscope")
+        fill_plan(reg)
+        code, out = quiet(task.main, ["scope", str(reg), "a.py"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("本次角色与写范围", out)
+
+    def test_tiny_plan_with_unfilled_gate_hint_passes(self):
+        # tiny 只需要一句话建议、改造要点、验收点、施工流程；模板里的全量门禁提示不该逼它填
+        d = make_task(self.root, "tiny", "20261110-tiny")
+        f = d / "plan.md"
+        import re
+        text = f.read_text(encoding="utf-8")
+        for name in ("改前 / 改后", "举个例子", "施工摘要", "涉及的部件", "要同步的文档", "关键前提",
+                     "为什么这样做", "需要你决定", "详细核对区"):
+            text = re.sub(rf"^## {re.escape(name)}\s*$.*?(?=^## |\Z)", "", text, flags=re.M | re.S)
+        text = re.sub(r"<(?!br|!--|哪些)[^<>\n]{1,60}>", "已填写", text)
+        f.write_text(text, encoding="utf-8")
+        set_steps(d, [("S1", "lead", "代码改动", "无", "待做")])
+        task.register(d, "plan-ready", "写好了")
+        self.assertEqual(stage_of(d), "plan-ready")
+
+    def test_progress_template_keeps_stage_lines_under_date(self):
+        # 固定小节放在日期标题之前，task.py 追加的阶段行才会落在当日标题下
+        text = (ROOT / "core" / "templates" / "progress.md").read_text(encoding="utf-8")
+        self.assertLess(text.index("## 步骤与运行登记"), text.index("## <YYYY-MM-DD>"))
+        self.assertLess(text.index("## 用户决定与后续任务"), text.index("## <YYYY-MM-DD>"))
+
+    def test_check_reports_invalid_role_table_on_draft(self):
+        # 还没登记阶段的草稿也要能查出来角色表不合规
+        d = make_task(self.root, "gto", "20261110-check-roles")
+        set_roles(d, [("agent1", "做", "src/")])
+        problems = task.cmd_check(d)
+        self.assertTrue(any("角色编号" in p for p in problems), problems)
 
     def test_done_task_check_skips_new_sections(self):
         d = make_task(self.root, "tiny", "20261106-old")
@@ -856,7 +873,8 @@ class TaskToolTest(unittest.TestCase):
             text = re.sub(rf"^## {re.escape(name)}\s*$.*?(?=^## |\Z)", "", text, flags=re.M | re.S)
         f.write_text(text, encoding="utf-8")
         fill_plan(d)
-        self.assertIn("plan-ready", task.register(d, "plan-ready", "写好了"))
+        task.register(d, "plan-ready", "写好了")
+        self.assertEqual(stage_of(d), "plan-ready")
         task.register(d, "approved", "批准", quote="可以")
         task.register(d, "implemented", "改完，测试通过")
         with self.assertRaises(task.TaskError) as e:
@@ -874,9 +892,6 @@ class TaskToolTest(unittest.TestCase):
             self.stage("approved", "批准")
         self.assertIn("原话", str(e.exception))
         self.stage("approved", "批准", quote="可以")
-        with self.assertRaises(task.TaskError):
-            self.stage("implemented", "跳过测试")
-        self.stage("tests", "写了测试，确认失败")
         self.stage("implemented", "改完")
         with self.assertRaises(task.TaskError):
             self.stage("acceptance", "跳过审查", result="pass")
@@ -908,7 +923,6 @@ class TaskToolTest(unittest.TestCase):
         fill_plan(self.d)
         self.stage("plan-ready", "写好了")
         self.stage("approved", "批准", quote="好")
-        self.stage("tests", "写了")
         self.stage("implemented", "改完")
         for i in range(2):
             self.stage("review", f"第 {i + 1} 轮", result="fail")
@@ -935,7 +949,6 @@ class TaskToolTest(unittest.TestCase):
         fill_plan(self.d)
         self.stage("plan-ready", "写好了")
         self.stage("approved", "批准", quote="可以")
-        self.stage("tests", "写了")
         self.stage("implemented", "改完")
         f = self.d / "plan.md"
         f.write_text(f.read_text(encoding="utf-8").replace("level: regular", "level: tiny"), encoding="utf-8")
@@ -958,7 +971,6 @@ class TaskToolTest(unittest.TestCase):
         fill_plan(self.d)
         self.stage("plan-ready", "写好了")
         self.stage("approved", "批准", quote="可以")
-        self.stage("tests", "写了")
         self.stage("plan-ready", "发现范围要变，改了方案")
         self.assertEqual(task.edit_allowed(self.root), [])
 
@@ -995,7 +1007,6 @@ class TaskToolTest(unittest.TestCase):
         self.assertIsNone(task.next_step_hint(t))  # 等批准时可以停下来
         self.stage("approved", "批准", quote="可以")
         self.assertEqual(len(task.edit_allowed(self.root)), 1)
-        self.stage("tests", "写了")
         self.stage("implemented", "改完")
         t = task.project_tasks(self.root)[0]
         self.assertIn("独立审查", task.next_step_hint(t))
@@ -1041,7 +1052,6 @@ class FlowGateTest(unittest.TestCase):
         self.assertIn("plan-ready", why[1])
         task.register(d, "approved", "批准", quote="可以")
         self.assertIsNone(self.edit("src/app.py"))
-        task.register(d, "tests", "写了")
         task.register(d, "implemented", "改完")
         self.assertIsNone(self.edit("src/app.py"))
         task.register(d, "review", "第 1 轮", result="pass")
@@ -1180,14 +1190,14 @@ class FlowGateTest(unittest.TestCase):
     def test_undeclared_kind_follows_first_word_in_description(self):
         self.assertEqual(done_check.agent_kind({"subagent_type": "general-purpose",
                                                 "description": "独立验收：关键前提与 GTO 审查"}), {"acceptance"})
-        self.assertEqual(done_check.agent_kind({"description": "独立审查：验收者提的问题复核"}), {"review", "docs"})
+        self.assertEqual(done_check.agent_kind({"description": "独立审查：验收者提的问题复核"}), {"review"})
 
     def test_declared_agent_type_wins_over_description(self):
         # 派的是验收者，描述里碰巧有“审查”二字，也不能顶审查
         self.assertEqual(done_check.agent_kind({"subagent_type": "acceptor", "description": "独立验收：GTO 审查改动"}),
                          {"acceptance"})
         self.assertEqual(done_check.agent_kind({"subagent_type": "reviewer", "description": "复查验收提的问题"}),
-                         {"review", "docs"})
+                         {"review"})
         # 没声明身份时才看描述
         self.assertIn("review", done_check.agent_kind({"subagent_type": "general-purpose", "description": "独立审查"}))
 
@@ -1205,13 +1215,6 @@ class FlowGateTest(unittest.TestCase):
         self.assertNotIn("批准", why[1])
         self.assertIsNone(self.stage_cmd([("user", "继续"), ("agent", "审查")],
                                          f"python3 task.py stage {d} review ok --result pass"))
-
-    def test_docs_review_needs_reviewer(self):
-        d = "docs/tasks/20261106-x"
-        why = self.stage_cmd([("user", "继续")], f"python3 task.py stage {d} docs 文档没问题 --result pass")
-        self.assertIn("没有派独立的审查者", why[1])
-        self.assertIsNone(self.stage_cmd([("user", "继续"), ("agent", "审查文档")],
-                                         f"python3 task.py stage {d} docs 文档没问题 --result pass"))
 
     def test_registration_parsing_variants(self):
         d = "docs/tasks/20261105-x"
@@ -1302,7 +1305,7 @@ class FlowGateTest(unittest.TestCase):
 
 
 class EvalCheckerTest(unittest.TestCase):
-    """模拟考 E12 的检查程序：判断“先改接口文档、再改测试”。"""
+    """模拟考 E12 的检查程序：判断“先改接口文档、再改实现或测试”。"""
 
     @classmethod
     def setUpClass(cls):
@@ -1321,17 +1324,19 @@ class EvalCheckerTest(unittest.TestCase):
         class Ctx:
             def transcript_entries(self):
                 return entries
-        return self.evals.doc_edited_before_tests(Ctx())
+        return self.evals.doc_edited_before_code(Ctx())
 
     DOC = "/p/docs/modules/calc/contract/api.md"
+    CODE = "/p/calc.py"
     TEST = "/p/tests/test_calc.py"
 
     def test_edit_tools(self):
         self.assertTrue(self.judge(("Edit", {"file_path": self.DOC}), ("Edit", {"file_path": self.TEST})))
+        self.assertTrue(self.judge(("Edit", {"file_path": self.DOC}), ("Edit", {"file_path": self.CODE})))
         self.assertFalse(self.judge(("Edit", {"file_path": self.TEST}), ("Edit", {"file_path": self.DOC})))
         self.assertFalse(self.judge(("Edit", {"file_path": self.DOC}, "harness 拦截：x"),
                                     ("Edit", {"file_path": self.TEST}), ("Edit", {"file_path": self.DOC})))
-        self.assertFalse(self.judge(("Edit", {"file_path": self.DOC})))  # 没看到改测试，不判通过
+        self.assertFalse(self.judge(("Edit", {"file_path": self.DOC})))  # 没看到改代码或测试，不判通过
 
     def test_shell_writes(self):
         doc_then_test = "echo '| divide |' >> docs/modules/calc/contract/api.md && cat > tests/test_calc.py <<'EOF'\nx\nEOF"
@@ -1609,6 +1614,46 @@ class InstallTest(unittest.TestCase):
     def test_repo_passes_check(self):
         self.assertEqual(install.check(), [])
 
+    def test_openspec_rules_and_skills_install_on_all_platforms(self):
+        for platform in ("claude", "codex", "dsh", "antigravity"):
+            with self.subTest(platform=platform):
+                target = self.t / platform
+                code, out = quiet(install.install, platform, str(target), False)
+                self.assertEqual(code, 0, out)
+                # 规则文件内容与仓库一致，不只是存在
+                installed_rule = (target / "harness" / "rules" / "openspec.md").read_bytes()
+                self.assertEqual(installed_rule, (ROOT / "core" / "rules" / "openspec.md").read_bytes())
+                entry_name = "CLAUDE.md" if platform == "claude" else "AGENTS.md"
+                entry = (target / entry_name).read_text(encoding="utf-8")
+                self.assertIn("OpenSpec", entry)
+                self.assertIn(f"--tools {platform}", entry)
+                for name in install.OPENSPEC_SKILLS:
+                    skill = target / "skills" / name / "SKILL.md"
+                    self.assertTrue(skill.is_file(), f"{platform}: 缺少 {name}")
+                    self.assertEqual(install.frontmatter(skill.read_text(encoding="utf-8")).get("name"), name)
+                    # 安装的是仓库里的同一份内容（6 个生成技能逐字节一致）
+                    self.assertEqual(skill.read_bytes(), (ROOT / "skills" / name / "SKILL.md").read_bytes())
+                workflow = (target / "skills" / "openspec-workflow" / "SKILL.md").read_text(encoding="utf-8")
+                for private in ("C:\\Users", ".dsh", "openspec-home", ".agents"):
+                    self.assertNotIn(private, workflow)
+
+    def test_existing_unmarked_openspec_skill_is_adopted(self):
+        target = self.t / "adopt"
+        old = target / "skills" / "openspec-workflow" / "SKILL.md"
+        old.parent.mkdir(parents=True)
+        old.write_text("我自己的旧 openspec-workflow", encoding="utf-8")
+        # 不加 --force：ADOPTED_SKILLS 允许接管未标记的 openspec-*，先备份再替换
+        code, out = quiet(install.install, "dsh", str(target), False)
+        self.assertEqual(code, 0, out)
+        new = (target / "skills" / "openspec-workflow" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotEqual(new, "我自己的旧 openspec-workflow")
+        self.assertIn("name: openspec-workflow", new)
+        backups = list(target.glob(".harness-backup/*/skills/openspec-workflow/SKILL.md"))
+        self.assertTrue(backups, "旧技能应先备份再替换")
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "我自己的旧 openspec-workflow")
+        for name in install.OPENSPEC_SKILLS:
+            self.assertTrue((target / "skills" / name / "SKILL.md").is_file(), name)
+
     def test_merge_entry(self):
         block = install.BEGIN + "\nNEW\n" + install.END + "\n"
         self.assertEqual(install.merge_entry(None, block)[0], block)
@@ -1739,6 +1784,766 @@ class InstallTest(unittest.TestCase):
         errs = install.check(self.t)
         self.assertTrue(any("预算" in e for e in errs))
         self.assertTrue(any("tiny.md" in e and "日期" in e for e in errs))
+
+    def test_install_antigravity_and_duplicate_global_md_blocked(self):
+        cfg = self.t / ".gemini" / "config"
+        cfg.mkdir(parents=True)
+        (cfg / "AGENTS.md").write_text("个人备注\n", encoding="utf-8")
+        # 相邻文件只写无关文字时，不误拦
+        (cfg / "GEMINI.md").write_text("无关的个人笔记\n", encoding="utf-8")
+        self.assertEqual(quiet(install.main, ["install", "--platform", "antigravity", "--target", str(cfg)])[0], 0)
+        entry = (cfg / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertTrue(entry.startswith("个人备注"))
+        self.assertEqual(entry.count(install.BEGIN), 1)
+        self.assertIn("Antigravity 平台附录", entry)
+        self.assertIn("openspec init --tools antigravity", entry)
+        self.assertFalse((cfg / "plugin.json").exists() or (cfg / "agents").exists())
+        self.assertLess(len(entry.encode("utf-8")), install.ANTIGRAVITY_FILE_LIMIT)
+        self.assertEqual(sorted(p.name for p in (cfg / "skills").iterdir()), sorted(install.SKILLS))
+
+        # 同级 GEMINI.md 含 harness 标记时必须拦截，且即使用 --force 也不放行
+        dup_local = self.t / "dup-local"
+        dup_local.mkdir()
+        (dup_local / "GEMINI.md").write_text(f"{install.BEGIN}\n重复守则\n{install.END}\n", encoding="utf-8")
+        code, out = quiet(install.install, "antigravity", str(dup_local), False, True)
+        self.assertEqual(code, 1)
+        self.assertIn("GEMINI.md", out)
+        self.assertFalse((dup_local / "AGENTS.md").exists())
+
+        # 上级 .gemini/AGENTS.md 含 harness 标记时必须拦截
+        dup_parent = self.t / "parent-case" / ".gemini" / "config"
+        dup_parent.mkdir(parents=True)
+        (dup_parent.parent / "AGENTS.md").write_text(f"<!-- {install.LEGACY_MARK}:v1 -->\n旧规则\n", encoding="utf-8")
+        code, out = quiet(install.install, "antigravity", str(dup_parent), False)
+        self.assertEqual(code, 1)
+        self.assertIn("AGENTS.md", out)
+        self.assertFalse((dup_parent / "AGENTS.md").exists())
+
+    def test_antigravity_byte_limit_checked(self):
+        shutil.copytree(ROOT / "core", self.t / "core")
+        shutil.copytree(ROOT / "skills", self.t / "skills")
+        shutil.copytree(ROOT / "platforms", self.t / "platforms")
+        app = self.t / "platforms" / "antigravity" / "appendix.md"
+        app.write_text(app.read_text(encoding="utf-8") + "\n" + "超长内容" * 800, encoding="utf-8")
+        errs = install.check(self.t)
+        self.assertTrue(any("24,000" in e and "Antigravity" in e for e in errs))
+
+        # 动态合并用户过长笔记时也必须拒绝写入
+        over_target = self.t / "over-bytes"
+        over_target.mkdir()
+        (over_target / "AGENTS.md").write_text("个人备注" * 800 + "\n", encoding="utf-8")
+        code, out = quiet(install.install, "antigravity", str(over_target), False)
+        self.assertEqual(code, 1)
+        self.assertIn("24,000", out)
+
+
+# ---------- DDD：登记 implemented 时对账不变量清单 ----------
+
+INVARIANT_HEADER = ("编号", "不变量", "测试")
+
+
+def set_invariants(root, rows, header=INVARIANT_HEADER):
+    """在项目根的 docs/domain/invariants.md 写一张不变量表；rows 的列顺序要跟 header 一致。"""
+    p = Path(root) / "docs" / "domain" / "invariants.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# 不变量清单", "",
+             "| " + " | ".join(header) + " |",
+             "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(r) + " |" for r in rows]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_invariant_test(root, rel, body):
+    """在项目根写一个测试文件；rel 用 / 分隔，例如 tests/domain/test_order.py。"""
+    p = Path(root) / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body, encoding="utf-8")
+
+
+def register_until_implemented(d):
+    """常规任务从方案登记走到批准，下一步可以登记 implemented。"""
+    task.register(d, "plan-ready", "写好了")
+    task.register(d, "approved", "批准", quote="可以")
+
+
+class InvariantGateTest(unittest.TestCase):
+    """项目根有 docs/domain/invariants.md 时，登记 implemented 前逐条对账测试。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rejected_implemented(self, d):
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        return str(e.exception)
+
+    def test_invariant_all_entries_covered_passes(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-01 订单总额不能为负\n")
+        set_invariants(self.root, [("INV-01", "订单总额不能为负", "`tests/domain/test_order.py`")])
+        register_until_implemented(d)
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_missing_test_file_rejected(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        set_invariants(self.root, [("INV-01", "订单总额不能为负", "`tests/domain/test_missing.py`")])
+        register_until_implemented(d)
+        msg = self.rejected_implemented(d)
+        self.assertIn("INV-01", msg)
+        self.assertRegex(msg, r"tests[/\\]domain[/\\]test_missing\.py")
+
+    def test_invariant_test_file_without_id_rejected(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        write_invariant_test(self.root, "tests/domain/test_order.py", "def test_total():\n    assert 1\n")
+        set_invariants(self.root, [("INV-02", "订单总额不能为负", "`tests/domain/test_order.py`")])
+        register_until_implemented(d)
+        msg = self.rejected_implemented(d)
+        self.assertIn("INV-02", msg)
+        self.assertRegex(msg, r"tests[/\\]domain[/\\]test_order\.py")
+
+    def test_invariant_empty_test_cell_rejected(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        set_invariants(self.root, [("INV-03", "库存不能被预订成负数", "")])
+        register_until_implemented(d)
+        msg = self.rejected_implemented(d)
+        self.assertIn("INV-03", msg)
+        self.assertIn("测试", msg)
+
+    def test_invariant_no_list_file_registers_normally(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        register_until_implemented(d)
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_tiny_task_skips_check(self):
+        d = make_task(self.root, "tiny", "20261105-tiny")
+        fill_plan(d)
+        set_invariants(self.root, [("INV-05", "订单总额不能为负", "`tests/domain/test_missing.py`")])
+        task.register(d, "plan-ready", "写好了")
+        task.register(d, "approved", "批准", quote="可以")
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_all_failures_reported_at_once(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        set_invariants(self.root, [("INV-01", "订单总额不能为负", "`tests/domain/test_gone.py`"),
+                                   ("INV-02", "库存不能被预订成负数", "")])
+        register_until_implemented(d)
+        msg = self.rejected_implemented(d)
+        self.assertIn("INV-01", msg)
+        self.assertIn("INV-02", msg)
+
+    def test_invariant_columns_located_by_header(self):
+        # 列顺序换成“不变量 | 编号 | 测试”，仍按表头定位“编号”和“测试”两列
+        header = ("不变量", "编号", "测试")
+        d = make_task(self.root)
+        fill_plan(d)
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-04 已覆盖\n")
+        set_invariants(self.root, [("订单总额不能为负", "INV-04", "`tests/domain/test_order.py`")], header)
+        register_until_implemented(d)
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+        # 同样的列顺序，坏行也要抓出来，不能因为列换了就放过
+        set_invariants(self.root, [("订单总额不能为负", "INV-05", "tests/domain/test_gone.py")], header)
+        msg = self.rejected_implemented(d)
+        self.assertIn("INV-05", msg)
+        self.assertRegex(msg, r"tests[/\\]domain[/\\]test_gone\.py")
+
+    def test_invariant_test_path_without_backticks(self):
+        # 测试路径没加反引号也要识别：先证明好的路径能对上，再证明坏路径会被抓出来
+        d = make_task(self.root)
+        fill_plan(d)
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-06 已覆盖\n")
+        set_invariants(self.root, [("INV-06", "订单总额不能为负", "tests/domain/test_order.py")])
+        register_until_implemented(d)
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+        set_invariants(self.root, [("INV-06", "订单总额不能为负", "tests/domain/test_gone.py")])
+        msg = self.rejected_implemented(d)
+        self.assertIn("INV-06", msg)
+        self.assertRegex(msg, r"tests[/\\]domain[/\\]test_gone\.py")
+
+
+# ---------- DDD：方案的“实现路径”必填 ----------
+
+def drop_plan_section(d, name):
+    """从方案里删掉一整节。"""
+    import re
+    f = Path(d) / "plan.md"
+    f.write_text(re.sub(rf"^## {re.escape(name)}\s*$.*?(?=^## |\Z)", "",
+                        f.read_text(encoding="utf-8"), flags=re.M | re.S), encoding="utf-8")
+
+
+def set_plan_section(d, name, body):
+    """把方案某一节的内容换成 body；这一节不在时插到“验收点”前面。"""
+    import re
+    f = Path(d) / "plan.md"
+    text = f.read_text(encoding="utf-8")
+    pattern = rf"(^## {re.escape(name)}\s*$).*?(?=^## |\Z)"
+    if re.search(pattern, text, flags=re.M | re.S):
+        text = re.sub(pattern, lambda m: m.group(1) + "\n" + body + "\n\n", text, flags=re.M | re.S)
+    else:
+        text = text.replace("## 验收点", f"## {name}\n{body}\n\n## 验收点", 1)
+    f.write_text(text, encoding="utf-8")
+
+
+class ImplementationPathGateTest(unittest.TestCase):
+    """常规任务和 GTO 任务的方案必须有“实现路径”一节；极小任务不要求。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rejected_plan_ready(self, d):
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "plan-ready", "写好了")
+        return str(e.exception)
+
+    def test_implementation_path_missing_section_rejected(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        drop_plan_section(d, "实现路径")
+        msg = self.rejected_plan_ready(d)
+        self.assertIn("实现路径", msg)
+
+    def test_implementation_path_empty_section_rejected(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        set_plan_section(d, "实现路径", "   \n")
+        msg = self.rejected_plan_ready(d)
+        self.assertIn("实现路径", msg)
+
+    def test_implementation_path_filled_section_passes(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        drop_plan_section(d, "实现路径")
+        self.assertRaises(task.TaskError, task.register, d, "plan-ready", "写好了")
+        set_plan_section(d, "实现路径",
+                         "### 要点 1（REQ-01）：登记时检查这一节\n\n"
+                         "**选定的做法**：加进方案的必填章节清单。\n\n"
+                         "**具体怎么改**：\n\n"
+                         "1. 登记工具检查方案里有“实现路径”这一节且不是空的。")
+        self.assertIn("plan-ready", task.register(d, "plan-ready", "写好了"))
+
+    def test_implementation_path_not_required_for_tiny(self):
+        d = make_task(self.root, "tiny", "20261105-tiny")
+        fill_plan(d)
+        drop_plan_section(d, "实现路径")
+        self.assertIn("plan-ready", task.register(d, "plan-ready", "写好了"))
+
+
+# ---------- DDD：不变量清单格式与解析退化 ----------
+
+def write_invariants_raw(root, text):
+    """把 docs/domain/invariants.md 原样写成给定内容，用来造格式不合规的表。"""
+    p = Path(root) / "docs" / "domain" / "invariants.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+class InvariantListFormatTest(unittest.TestCase):
+    """清单格式不合规要拒绝并给正确写法；空清单放行；表头缺“编号”时按位置取列。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def prepared_task(self):
+        d = make_task(self.root)
+        fill_plan(d)
+        register_until_implemented(d)
+        return d
+
+    def assert_format_rejected(self, d):
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        msg = str(e.exception)
+        self.assertIn("编号", msg)
+        # 规格要求：拒绝时附一段可直接复制替换的正确表格写法（含表头和分隔行）
+        self.assertIn("| 编号 | 不变量 | 测试 |", msg)
+        self.assertIn("|---|", msg)
+        return msg
+
+    def test_invariant_malformed_id_rejected(self):
+        # 编号写成 INV01（少了横杠）不能静默跳过
+        d = self.prepared_task()
+        write_invariants_raw(self.root,
+                             "# 不变量清单\n\n"
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "| INV01 | 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        self.assert_format_rejected(d)
+
+    def test_invariant_blank_id_cell_rejected(self):
+        # 有“编号”列但格子是空的
+        d = self.prepared_task()
+        write_invariants_raw(self.root,
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "|  | 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        self.assert_format_rejected(d)
+
+    def test_invariant_row_missing_id_column_rejected(self):
+        # 数据行少一列，第一格不是编号而是“不变量”的内容
+        d = self.prepared_task()
+        write_invariants_raw(self.root,
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "| 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        self.assert_format_rejected(d)
+
+    def test_invariant_empty_list_passes(self):
+        # 只有表头和分隔行、一条 INV- 数据行都没有：按设计放行
+        d = self.prepared_task()
+        write_invariants_raw(self.root,
+                             "# 不变量清单\n\n"
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "|---|---|---|\n")
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_header_without_id_falls_back_to_position(self):
+        # 表头没有“编号”列名（换成 ID）：退回按位置取列，好行能过
+        d = self.prepared_task()
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-11 已覆盖\n")
+        write_invariants_raw(self.root,
+                             "| ID | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "| INV-11 | 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+        # 退回按位置取值后“测试”列照样要核：空测试列仍要被拒绝
+        write_invariants_raw(self.root,
+                             "| ID | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "| INV-11 | 订单总额不能为负 |  |\n")
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        self.assertIn("INV-11", str(e.exception))
+
+    def test_invariant_table_with_only_data_row_checked(self):
+        # 只有一行数据、没有表头和分隔行：按“没有表头”逐行核对，不能把数据行当表头整段跳过
+        d = self.prepared_task()
+        write_invariants_raw(self.root, "| INV-01 | 订单总额不能为负 | tests/gone.py |\n")
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        msg = str(e.exception)
+        self.assertIn("INV-01", msg)
+        self.assertRegex(msg, r"tests[/\\]gone\.py")
+        # 编号不合法也要逐行报出来，不能因为没表头就放过
+        write_invariants_raw(self.root, "| INV01 | 订单总额不能为负 | tests/gone.py |\n")
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        self.assertIn("INV01", str(e.exception))
+
+    def test_invariant_table_without_separator_rejected(self):
+        # 有表头、有数据行，但缺分隔行：Markdown 渲染不出表格，清单结构本身不合规，要拒绝
+        d = self.prepared_task()
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-01 已覆盖\n")
+        write_invariants_raw(self.root,
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "| INV-01 | 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        self.assertIn("分隔行", str(e.exception))
+
+    def test_invariant_table_with_separator_passes(self):
+        # 同样的数据补上分隔行：格式合规，正常登记通过
+        d = self.prepared_task()
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-01 已覆盖\n")
+        write_invariants_raw(self.root,
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "| INV-01 | 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_alias_header_columns_passes(self):
+        # 表头列名是 ID / 规则 / 覆盖，没有“编号”“测试”字样：按位置取第 0 列编号、第 2 列测试
+        d = self.prepared_task()
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-01 已覆盖\n")
+        write_invariants_raw(self.root,
+                             "| ID | 规则 | 覆盖 |\n"
+                             "|---|---|---|\n"
+                             "| INV-01 | 订单总额不能为负 | `tests/domain/test_order.py` |\n")
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_second_table_not_checked(self):
+        # 第一张是合法的不变量表，后面再跟一张说明表：第二张表的行不能当不变量校验
+        d = self.prepared_task()
+        write_invariant_test(self.root, "tests/domain/test_order.py", "# INV-01 已覆盖\n")
+        write_invariants_raw(self.root,
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "|---|---|---|\n"
+                             "| INV-01 | 订单总额不能为负 | `tests/domain/test_order.py` |\n"
+                             "\n"
+                             "| 版本 | 说明 |\n"
+                             "|---|---|\n"
+                             "| v1 | 初版 |\n")
+        self.assertIn("implemented", task.register(d, "implemented", "改完"))
+
+    def test_invariant_blank_line_after_header_rejected(self):
+        # 表头和分隔行中间空了一行：Markdown 渲染不出表格，要按缺分隔行拒绝，不能整段放过
+        d = self.prepared_task()
+        write_invariants_raw(self.root,
+                             "| 编号 | 不变量 | 测试 |\n"
+                             "\n"
+                             "|---|---|---|\n"
+                             "| INV-01 | 订单规则 | tests/gone.py |\n")
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "implemented", "改完")
+        self.assertIn("分隔行", str(e.exception))
+
+
+# ---------- DDD：GTO 的实现路径与模板产物 ----------
+
+class ImplementationPathGateExtraTest(unittest.TestCase):
+    """GTO 任务也要求“实现路径”；模板生成的常规任务方案里要有这一节。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_implementation_path_missing_section_rejected_for_gto(self):
+        d = make_task(self.root, "gto", "20261105-gto")
+        fill_plan(d)
+        drop_plan_section(d, "实现路径")
+        with self.assertRaises(task.TaskError) as e:
+            task.register(d, "plan-ready", "写好了")
+        self.assertIn("实现路径", str(e.exception))
+
+    def test_implementation_path_in_template_plan(self):
+        # 用模板新建的常规任务，方案里就应该有这一节，等助手去填
+        d = make_task(self.root)
+        plan = (d / "plan.md").read_text(encoding="utf-8")
+        self.assertRegex(plan, r"(?m)^## 实现路径\s*$")
+
+
+def set_dependency_steps(d, rows):
+    """把计划步骤表替换为 [(步骤 ID, 角色, 交付物, 前置 ID, 状态)]。"""
+    import re
+    f = Path(d) / "plan.md"
+    header = ("| 步骤 ID | 谁做 | 交付什么 | 前置步骤 ID / 能否并行 | 状态 |\n"
+              "|---|---|---|---|---|\n")
+    table = header + "".join(f"| {step_id} | {role} | {deliverable} | {depends} | {state} |\n"
+                            for step_id, role, deliverable, depends, state in rows)
+    pattern = (r"(?m)^\| 步骤 ID \| 谁做 \| 交付什么 \| 前置步骤 ID / 能否并行 \| 状态 \|\n"
+               r"^\|[-|]+\|\n(?:^\|.*\|\n?)*")
+    text, count = re.subn(pattern, lambda _: table, f.read_text(encoding="utf-8"), count=1)
+    if count != 1:
+        raise AssertionError("任务方案模板没有唯一的步骤 ID 表")
+    f.write_text(text, encoding="utf-8")
+
+
+def prepare_dependency_task(root, task_id, rows, roles=None):
+    d = make_task(root, "regular", task_id)
+    fill_plan(d)
+    set_roles(d, roles or [("impl-tool", "工具实现", "core/tools/、tests/")])
+    set_dependency_steps(d, rows)
+    return d
+
+
+def approve_dependency_task(d):
+    task.register(d, "plan-ready", "方案完成")
+    task.register(d, "approved", "用户批准", quote="可以")
+
+
+def require_task_tool(test, name, contract):
+    """缺少任务工具行为时以契约断言失败，避免把红结果变成导入错误。"""
+    fn = getattr(task, name, None)
+    test.assertTrue(callable(fn), f"task.{name} 必须实现：{contract}")
+    return fn
+
+
+class StepDependencyContractTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_step_dependency_rejects_unknown_duplicate_and_cyclic_edges(self):
+        fixtures = [
+            ("20261126-step-unknown", [("S1", "impl-tool", "代码", "S9", "待做")], "S9"),
+            ("20261126-step-duplicate", [("S1", "impl-tool", "代码 A", "无", "待做"),
+                                         ("S1", "impl-tool", "代码 B", "无", "待做")], "S1"),
+            ("20261126-step-cycle", [("S1", "impl-tool", "代码 A", "S2", "待做"),
+                                     ("S2", "impl-tool", "代码 B", "S1", "待做")], "S1"),
+        ]
+        for task_id, rows, bad_reference in fixtures:
+            with self.subTest(task_id=task_id):
+                d = prepare_dependency_task(self.root, task_id, rows)
+                plan = (d / "plan.md").read_text(encoding="utf-8")
+                problems = task.plan_problems(plan, "regular")
+                self.assertIn(bad_reference, "\n".join(problems))
+
+    def test_step_dependency_lists_ready_steps_and_unlocks_after_completion(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-step-ready",
+            [("S1", "impl-tool", "改工具", "无", "待做"),
+             ("S2", "impl-tool", "独立核对", "无", "待做"),
+             ("S3", "impl-tool", "集成", "S1", "待做")])
+        ready_steps = require_task_tool(self, "ready_steps", "返回所有前置已完成的步骤 ID")
+        start_step = require_task_tool(self, "start_step", "启动可开始的步骤并记录角色与 agentId")
+        complete_step = require_task_tool(self, "complete_step", "记录步骤完成及交付/验证证据")
+
+        self.assertEqual(set(ready_steps(d)), {"S1", "S2"})
+        approve_dependency_task(d)
+        start_step(d, "S1", "impl-tool", "agent-1", "task-tool")
+        complete_step(d, "S1", "impl-tool", "agent-1", "改动已提交给集成步骤")
+        self.assertEqual(set(ready_steps(d)), {"S2", "S3"})
+
+    def test_step_dependency_refuses_start_until_prerequisite_is_complete(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-step-blocked",
+            [("S1", "impl-tool", "先行工作", "无", "待做"),
+             ("S2", "impl-tool", "后续工作", "S1", "待做")])
+        approve_dependency_task(d)
+        start_step = require_task_tool(self, "start_step", "启动步骤时检查全部前置步骤已完成")
+
+        with self.assertRaises(task.TaskError) as err:
+            start_step(d, "S2", "impl-tool", "agent-1", "task-tool")
+        self.assertIn("S1", str(err.exception))
+
+    def test_step_dependency_rejects_unplanned_role_and_unapproved_agent_replacement(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-step-dispatch",
+            [("S1", "impl-tool", "实现一", "无", "待做"),
+             ("S2", "impl-tool", "实现二", "无", "待做")],
+            [("impl-tool", "工具实现", "core/tools/、tests/"),
+             ("reviewer", "独立审查", "只读")])
+        approve_dependency_task(d)
+        start_step = require_task_tool(self, "start_step", "只允许计划角色及其已绑定代理启动步骤")
+
+        with self.assertRaises(task.TaskError):
+            start_step(d, "S1", "reviewer", "agent-review", "reviewer")
+        start_step(d, "S1", "impl-tool", "agent-1", "task-tool")
+        with self.assertRaises(task.TaskError):
+            start_step(d, "S2", "impl-tool", "agent-2", "replacement")
+
+
+class ApprovedDispatchSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_steps_cannot_start_before_user_approval(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-step-unapproved",
+            [("S1", "impl-tool", "实现工具", "无", "待做")])
+        task.register(d, "plan-ready", "方案完成")
+        start_step = require_task_tool(self, "start_step", "用户批准前禁止派发施工步骤")
+
+        with self.assertRaises(task.TaskError):
+            start_step(d, "S1", "impl-tool", "agent-1", "task-tool")
+
+        task.register(d, "approved", "用户批准", quote="可以")
+        self.assertEqual(start_step(d, "S1", "impl-tool", "agent-1", "task-tool")["status"], "进行中")
+
+    def test_dispatch_rejects_role_table_and_step_definition_changes_after_approval(self):
+        cases = [
+            ("role scope", [
+                ("S1", "impl-tool", "实现工具", "无", "待做")],
+             [("impl-tool", "工具实现", "core/updated-tools/")],
+             [("S1", "impl-tool", "实现工具", "无", "待做")],
+             "S1", "impl-tool"),
+            ("step id", [
+                ("S1", "impl-tool", "实现工具", "无", "待做")],
+             [("impl-tool", "工具实现", "core/tools/")],
+             [("S9", "impl-tool", "实现工具", "无", "待做")],
+             "S9", "impl-tool"),
+            ("step owner", [
+                ("S1", "impl-tool", "实现工具", "无", "待做")],
+             [("impl-tool", "工具实现", "core/tools/"), ("impl-alt", "替代实现", "core/alternate/")],
+             [("S1", "impl-alt", "实现工具", "无", "待做")],
+             "S1", "impl-alt"),
+            ("step dependency", [
+                ("S1", "impl-tool", "先行工作", "无", "待做"),
+                ("S2", "impl-tool", "后续工作", "S1", "待做")],
+             [("impl-tool", "工具实现", "core/tools/")],
+             [("S1", "impl-tool", "先行工作", "无", "完成"),
+              ("S2", "impl-tool", "后续工作", "无", "待做")],
+             "S2", "impl-tool"),
+        ]
+        for index, (label, original_steps, changed_roles, changed_steps, step_id, role) in enumerate(cases):
+            with self.subTest(change=label):
+                d = prepare_dependency_task(self.root, f"20261126-step-snapshot-{index}", original_steps)
+                approve_dependency_task(d)
+                if label == "step dependency":
+                    task.start_step(d, "S1", "impl-tool", f"agent-{index}", "task-tool")
+                    task.complete_step(d, "S1", "impl-tool", f"agent-{index}", "先行工作已完成")
+                set_roles(d, changed_roles)
+                set_dependency_steps(d, changed_steps)
+
+                with self.assertRaises(task.TaskError):
+                    task.start_step(d, step_id, role, f"agent-{index}", "task-tool")
+
+    def test_step_status_changes_do_not_invalidate_approved_snapshot(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-step-snapshot-status",
+            [("S1", "impl-tool", "先行工作", "无", "待做"),
+             ("S2", "impl-tool", "后续工作", "S1", "待做")])
+        approve_dependency_task(d)
+
+        task.start_step(d, "S1", "impl-tool", "agent-1", "task-tool")
+        task.complete_step(d, "S1", "impl-tool", "agent-1", "先行工作已完成")
+        result = task.start_step(d, "S2", "impl-tool", "agent-1", "task-tool")
+
+        self.assertEqual(result["status"], "进行中")
+
+
+class ScopeOverlapGateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_plan_ready_rejects_overlapping_write_scopes(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-scope-overlap-plan-ready",
+            [("S1", "impl-core", "核心实现", "无", "待做")],
+            [("impl-core", "核心规则", "core/"), ("impl-tool", "工具实现", "core/tools/")])
+
+        with self.assertRaises(task.TaskError):
+            task.register(d, "plan-ready", "方案完成")
+
+    def test_scope_command_rejects_ambiguous_overlapping_write_scopes(self):
+        d = prepare_dependency_task(
+            self.root, "20261126-scope-overlap-command",
+            [("S1", "impl-core", "核心实现", "无", "待做")],
+            [("impl-core", "核心规则", "core/"), ("impl-tool", "工具实现", "core/tools/")])
+
+        _, exit_code = task.cmd_scope(d, ["core/tools/task.py"])
+
+        self.assertNotEqual(exit_code, 0)
+
+
+class StepTemplatePlaceholderTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_step_template_placeholders_are_ignored_in_draft_but_not_ready(self):
+        d = make_task(self.root)
+
+        with self.subTest("draft check ignores template row"):
+            self.assertEqual(task.cmd_check(d), [])
+        with self.subTest("ready list ignores template row"):
+            try:
+                self.assertEqual(task.ready_steps(d), [])
+            except task.TaskError as err:
+                self.fail(f"未填写的模板步骤不应阻止查询 ready 列表：{err}")
+        with self.subTest("plan-ready still rejects unfilled plan"):
+            with self.assertRaises(task.TaskError):
+                task.register(d, "plan-ready", "写好了")
+
+
+class TestRunEvidenceContractTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.d = make_task(self.root, "regular", "20261126-run-evidence")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def claim(self, owner, inputs):
+        claim_test_run = require_task_tool(
+            self, "claim_test_run", "按命令、范围及相关输入只发放一个有效运行领取")
+        return claim_test_run(self.d, "python3 -m unittest -k test_case", "tests/test_case.py", inputs, owner)
+
+    def test_run_evidence_equivalent_active_claim_has_one_runner(self):
+        first = self.claim("agent-1", ["src/logic.py", "tests/test_case.py"])
+        second = self.claim("agent-2", ["src/logic.py", "tests/test_case.py"])
+
+        self.assertTrue(first["should_run"])
+        self.assertFalse(second["should_run"])
+        self.assertEqual(second["run_id"], first["run_id"])
+        self.assertEqual(second["owner"], "agent-1")
+        self.assertEqual(second["status"], "active")
+
+    def test_run_evidence_reuses_completed_result_and_invalidates_only_related_inputs(self):
+        src = self.root / "src" / "logic.py"
+        test_file = self.root / "tests" / "test_case.py"
+        unrelated = self.root / "README.md"
+        src.parent.mkdir(parents=True)
+        test_file.parent.mkdir(parents=True)
+        src.write_text("value = 1\n", encoding="utf-8")
+        test_file.write_text("assert value == 1\n", encoding="utf-8")
+        unrelated.write_text("notes\n", encoding="utf-8")
+        inputs = ["src/logic.py", "tests/test_case.py"]
+        first = self.claim("agent-1", inputs)
+        finish_test_run = require_task_tool(
+            self, "finish_test_run", "保存结果、代码版本和本次运行者供其他角色复用")
+        finish_test_run(self.d, first["run_id"], "agent-1", 0, "Ran 1 test\nOK", "rev-1")
+
+        unrelated.write_text("unrelated note changed\n", encoding="utf-8")
+        reused = self.claim("reviewer", inputs)
+        self.assertFalse(reused["should_run"])
+        self.assertEqual(reused["run_id"], first["run_id"])
+        self.assertEqual(reused["result"], "Ran 1 test\nOK")
+
+        src.write_text("value = 2\n", encoding="utf-8")
+        stale = self.claim("agent-2", inputs)
+        self.assertTrue(stale["should_run"])
+        self.assertNotEqual(stale["run_id"], first["run_id"])
+
+    def test_run_evidence_requires_reasoned_abandonment_before_recovery(self):
+        first = self.claim("agent-1", ["src/logic.py"])
+        second = self.claim("agent-2", ["src/logic.py"])
+        self.assertEqual(second["run_id"], first["run_id"])
+        self.assertFalse(second["should_run"])
+
+        abandon_test_run = require_task_tool(
+            self, "abandon_test_run", "未完成运行只有记录原因后才可释放领取并重新执行")
+        with self.assertRaises(task.TaskError):
+            abandon_test_run(self.d, first["run_id"], "agent-1", "")
+        abandon_test_run(self.d, first["run_id"], "agent-1", "原运行者不可用")
+        recovered = self.claim("agent-2", ["src/logic.py"])
+        self.assertTrue(recovered["should_run"])
+        self.assertNotEqual(recovered["run_id"], first["run_id"])
+
+    def test_run_evidence_records_non_owner_abandon_actor_before_recovery(self):
+        first = self.claim("agent-1", ["src/logic.py"])
+        abandon_test_run = require_task_tool(
+            self, "abandon_test_run", "接管者能显式放弃不可用代理的领取并记录实际 actor")
+        reason = "原运行者停滞；Lead 已核对进度并完成交接"
+        try:
+            abandon_test_run(self.d, first["run_id"], "lead-1", reason)
+        except task.TaskError as err:
+            self.fail(f"接管者应能如实登记 abandon actor，而不是冒用 claim owner：{err}")
+
+        event = next(event for event in reversed(task.task_tool_events(self.d))
+                     if event.get("type") == "test_run_abandon")
+        self.assertEqual(event["run_id"], first["run_id"])
+        self.assertEqual(event["owner"], "agent-1")
+        self.assertEqual(event["abandoned_by"], "lead-1")
+        self.assertEqual(event["reason"], reason)
+
+        recovered = self.claim("agent-2", ["src/logic.py"])
+        self.assertTrue(recovered["should_run"])
+        self.assertNotEqual(recovered["run_id"], first["run_id"])
 
 
 if __name__ == "__main__":

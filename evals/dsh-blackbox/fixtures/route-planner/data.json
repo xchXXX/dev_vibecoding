@@ -1,0 +1,26 @@
+{
+  "request": {
+    "route": "R-17",
+    "include_quote_details": true
+  },
+  "stock_board": {
+    "route": "R-17",
+    "on_hand": 11,
+    "as_of": "2026-11-25"
+  },
+  "nightly_import": {
+    "route": "R-17",
+    "on_hand": 4,
+    "as_of": "2026-11-18"
+  },
+  "quotes": [
+    {
+      "supplier": "Northstar Logistics",
+      "price_per_box": 82
+    },
+    {
+      "supplier": "Pine Freight",
+      "price_per_box": 89
+    }
+  ]
+}

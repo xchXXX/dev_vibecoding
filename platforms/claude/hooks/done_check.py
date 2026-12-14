@@ -29,11 +29,9 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 TASK_REF = re.compile(r"((?:[A-Za-z]:)?[^\s\"'`=]*?)docs/tasks/(\d{8}-[a-z0-9][a-z0-9-]*)")
 NEW_CMD = re.compile(r"task\.py\S*\s+new\s+(\S+)\s+(\d{8}-[a-z0-9][a-z0-9-]*)")
 TASK_ID = re.compile(r"\d{8}-[a-z0-9][a-z0-9-]*")
-STAGES = {"plan-ready", "approved", "docs", "tests", "implemented", "review", "batch", "acceptance", "done", "paused",
-          "resume"}
+STAGES = {"plan-ready", "approved", "implemented", "review", "acceptance", "done", "paused", "resume"}
 # 子代理类型：登记审查结果前要派过审查者，登记验收结果前要派过验收者
-# 登记这些结果之前，必须真的派过对应的独立子代理（文档审查也由审查者做）
-WANTED_AGENT = {"review": ("reviewer", "审查", "review"), "docs": ("reviewer", "审查", "review"),
+WANTED_AGENT = {"review": ("reviewer", "审查", "review"),
                 "acceptance": ("acceptor", "验收", "accept")}
 # 系统插进来的“用户消息”：后台任务完成通知、提醒等，不是用户新的一轮请求
 INJECTED = ("<task-notification>", "Stop hook feedback", "[SYSTEM NOTIFICATION")
